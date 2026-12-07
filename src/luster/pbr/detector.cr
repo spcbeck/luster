@@ -45,24 +45,32 @@ module Luster
 
     # Classifies PBR texture filenames by suffix conventions (AmbientCG, Poly Haven, Substance, Godot).
     module Detector
-      # Ordered longest-first so compound suffixes (e.g. `_normal_dx`) match before `_normal`.
+      # Ordered longest-first so compound suffixes (e.g. `_normal_dx`, `_mixed_ao`) match before shorter ones.
       SUFFIX_RULES = [
+        {"occlusion_roughness_metallic", Slot::ORM},
+        {"occlusionroughnessmetallic", Slot::ORM},
         {"ambient_occlusion", Slot::AO},
         {"ambientocclusion", Slot::AO},
+        {"normal_directx", Slot::NormalDX},
+        {"normaldirectx", Slot::NormalDX},
+        {"normal_opengl", Slot::NormalGL},
+        {"normalopengl", Slot::NormalGL},
+        {"displacement", Slot::Height},
+        {"glossiness", Slot::Glossiness},
+        {"base_color", Slot::Albedo},
+        {"roughness", Slot::Roughness},
+        {"metalness", Slot::Metallic},
         {"normal_dx", Slot::NormalDX},
         {"normal_gl", Slot::NormalGL},
-        {"displacement", Slot::Height},
-        {"roughness", Slot::Roughness},
-        {"glossiness", Slot::Glossiness},
-        {"metalness", Slot::Metallic},
-        {"base_color", Slot::Albedo},
         {"basecolor", Slot::Albedo},
+        {"occlusion", Slot::AO},
         {"normaldx", Slot::NormalDX},
         {"normalgl", Slot::NormalGL},
         {"emissive", Slot::Emissive},
         {"emission", Slot::Emissive},
         {"metallic", Slot::Metallic},
-        {"occlusion", Slot::AO},
+        {"mixed_ao", Slot::AO},
+        {"mixedao", Slot::AO},
         {"diffuse", Slot::Albedo},
         {"nor_dx", Slot::NormalDX},
         {"nor_gl", Slot::NormalGL},
@@ -83,6 +91,7 @@ module Luster
         {"rgh", Slot::Roughness},
         {"met", Slot::Metallic},
         {"orm", Slot::ORM},
+        {"arm", Slot::ORM},
         {"ao", Slot::AO},
       ]
 
@@ -126,6 +135,7 @@ module Luster
 
       private def self.scan_sets(dir : String, rel_prefix : String, recursive : Bool, groups : Hash(String, Hash(Slot, String))) : Nil
         Dir.children(dir).sort.each do |entry|
+          next if entry.starts_with?('.')
           path = File.join(dir, entry)
           if File.directory?(path)
             if recursive

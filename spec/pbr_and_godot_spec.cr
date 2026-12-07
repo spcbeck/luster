@@ -14,6 +14,32 @@ describe "PBR detection, Godot 4 emitters, import auditor, and manifest cooking"
     Luster::PBR::Detector.classify("readme_notes.png").should eq({"readme_notes", Luster::PBR::Slot::Unknown})
   end
 
+  it "classifies and groups Substance 3D Painter export suffixes cleanly" do
+    Luster::PBR::Detector.classify("Ship_Hull_Normal_DirectX.png").should eq({"Ship_Hull", Luster::PBR::Slot::NormalDX})
+    Luster::PBR::Detector.classify("Ship_Hull_Normal_OpenGL.png").should eq({"Ship_Hull", Luster::PBR::Slot::NormalGL})
+    Luster::PBR::Detector.classify("Ship_Hull_Mixed_AO.png").should eq({"Ship_Hull", Luster::PBR::Slot::AO})
+    Luster::PBR::Detector.classify("Ship_Hull_OcclusionRoughnessMetallic.png").should eq({"Ship_Hull", Luster::PBR::Slot::ORM})
+    Luster::PBR::Detector.classify("Ship_Hull_Occlusion_Roughness_Metallic.png").should eq({"Ship_Hull", Luster::PBR::Slot::ORM})
+    Luster::PBR::Detector.classify("Ship_Hull_ARM.png").should eq({"Ship_Hull", Luster::PBR::Slot::ORM})
+
+    SpecFixtures.with_temp_dir do |dir|
+      Luster.write(File.join(dir, "Ship_Hull_BaseColor.png"), Luster::Image.solid(4, 4, 0.7_f32, 0.7_f32, 0.7_f32))
+      Luster.write(File.join(dir, "Ship_Hull_Normal_DirectX.png"), SpecFixtures.normal_field(4, 4, 0.0_f32, 0.4_f32, 0.9_f32))
+      Luster.write(File.join(dir, "Ship_Hull_Mixed_AO.png"), Luster::Image.solid(4, 4, 0.9_f32, 0.9_f32, 0.9_f32, 1.0_f32, Luster::ColorSpace::Linear))
+      Luster.write(File.join(dir, "Ship_Hull_Roughness.png"), Luster::Image.solid(4, 4, 0.5_f32, 0.5_f32, 0.5_f32, 1.0_f32, Luster::ColorSpace::Linear))
+      Luster.write(File.join(dir, "Ship_Hull_Metallic.png"), Luster::Image.solid(4, 4, 0.8_f32, 0.8_f32, 0.8_f32, 1.0_f32, Luster::ColorSpace::Linear))
+
+      sets = Luster::PBR::Detector.discover_sets(dir)
+      sets.size.should eq(1)
+      sets[0].name.should eq("Ship_Hull")
+      sets[0][Luster::PBR::Slot::Albedo].should eq(File.join(dir, "Ship_Hull_BaseColor.png"))
+      sets[0][Luster::PBR::Slot::NormalDX].should eq(File.join(dir, "Ship_Hull_Normal_DirectX.png"))
+      sets[0][Luster::PBR::Slot::AO].should eq(File.join(dir, "Ship_Hull_Mixed_AO.png"))
+      sets[0][Luster::PBR::Slot::Roughness].should eq(File.join(dir, "Ship_Hull_Roughness.png"))
+      sets[0][Luster::PBR::Slot::Metallic].should eq(File.join(dir, "Ship_Hull_Metallic.png"))
+    end
+  end
+
   it "emits valid Godot 4 ORMMaterial3D .tres with res:// paths and load_steps" do
     SpecFixtures.with_temp_dir do |dir|
       res_root = File.join(dir, "godot_project")
