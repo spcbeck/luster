@@ -111,23 +111,33 @@ module Luster
       end
 
       # Discovers PBR material sets in `dir` grouped by material stem.
-      def self.discover_sets(dir : String) : Array(Set)
+      # When `recursive` is true, subdirectories are traversed and nested stems
+      # are prefixed with their forward-slash relative directory path.
+      def self.discover_sets(dir : String, recursive : Bool = false) : Array(Set)
         raise Error.new("Directory '#{dir}' does not exist") unless Dir.exists?(dir)
 
         groups = Hash(String, Hash(Slot, String)).new { |h, k| h[k] = {} of Slot => String }
+        scan_sets(dir, "", recursive, groups)
 
+        groups.keys.sort.map do |name|
+          Set.new(name: name, slots: groups[name])
+        end
+      end
+
+      private def self.scan_sets(dir : String, rel_prefix : String, recursive : Bool, groups : Hash(String, Hash(Slot, String))) : Nil
         Dir.children(dir).sort.each do |entry|
           path = File.join(dir, entry)
-          next unless File.file?(path)
-          next unless Format.from_extension?(path)
-
-          stem, slot = classify(entry)
-          next if slot.unknown?
-          groups[stem][slot] ||= path
-        end
-
-        groups.keys.sort.map do |stem|
-          Set.new(name: stem, slots: groups[stem])
+          if File.directory?(path)
+            if recursive
+              next_prefix = rel_prefix.empty? ? entry : "#{rel_prefix}/#{entry}"
+              scan_sets(path, next_prefix, true, groups)
+            end
+          elsif File.file?(path) && Format.from_extension?(path)
+            stem, slot = classify(entry)
+            next if slot.unknown?
+            key = rel_prefix.empty? ? stem : "#{rel_prefix}/#{stem}"
+            groups[key][slot] ||= path
+          end
         end
       end
     end

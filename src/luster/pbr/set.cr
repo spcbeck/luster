@@ -102,7 +102,8 @@ module Luster
     # and optional Godot 4 `ORMMaterial3D` `.tres` materials.
     module Cooker
       def self.cook_set(set : Set, options : CookOptions) : CookResult
-        Dir.mkdir_p(options.output_dir)
+        set_out_dir = File.dirname(File.join(options.output_dir, "#{set.name}.tmp"))
+        Luster.mkdir_p(set_out_dir)
         ext = options.format.extension
         warnings = [] of String
         outputs = [] of String

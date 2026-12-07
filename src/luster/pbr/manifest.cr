@@ -116,8 +116,8 @@ module Luster
       end
 
       # Executes ad-hoc folder cooking concurrently across discovered PBR sets.
-      def self.cook_directory(dir : String, options : CookOptions) : Array(CookResult)
-        sets = Detector.discover_sets(dir)
+      def self.cook_directory(dir : String, options : CookOptions, recursive : Bool = false) : Array(CookResult)
+        sets = Detector.discover_sets(dir, recursive: recursive)
         raise Error.new("No PBR texture sets found in '#{dir}'") if sets.empty?
 
         cache_path = File.join(File.expand_path(options.output_dir), ".luster-cache.json")
@@ -266,7 +266,7 @@ module Luster
 
         def save(path : String) : Nil
           dir = File.dirname(path)
-          Dir.mkdir_p(dir) unless dir.empty? || dir == "."
+          Luster.mkdir_p(dir)
           File.write(path, to_pretty_json)
         end
 

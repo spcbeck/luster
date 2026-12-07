@@ -120,4 +120,122 @@ describe "PBR detection, Godot 4 emitters, import auditor, and manifest cooking"
       third_results[0].skipped.should be_false
     end
   end
+
+  it "discovers PBR sets recursively with relative subpath names and cooks mirrored output layout" do
+    SpecFixtures.with_temp_dir do |dir|
+      raw_dir = File.join(dir, "raw")
+      fighter_dir = File.join(raw_dir, "ships", "fighter")
+      frigate_dir = File.join(raw_dir, "ships", "frigate")
+      Dir.mkdir_p(fighter_dir)
+      Dir.mkdir_p(frigate_dir)
+
+      Luster.write(File.join(raw_dir, "decal_albedo.png"), Luster::Image.solid(8, 8, 0.9_f32, 0.2_f32, 0.2_f32))
+      Luster.write(File.join(fighter_dir, "hull_albedo.png"), Luster::Image.solid(8, 8, 0.6_f32, 0.6_f32, 0.7_f32))
+      Luster.write(File.join(fighter_dir, "hull_normal.png"), SpecFixtures.normal_field(8, 8, 0.0_f32, 0.0_f32, 1.0_f32))
+      Luster.write(File.join(frigate_dir, "hull_albedo.png"), Luster::Image.solid(8, 8, 0.3_f32, 0.4_f32, 0.5_f32))
+      Luster.write(File.join(frigate_dir, "hull_roughness.png"), Luster::Image.solid(8, 8, 0.5_f32, 0.5_f32, 0.5_f32, 1.0_f32, Luster::ColorSpace::Linear))
+
+      # Default non-recursive discovery only sees immediate files
+      flat_sets = Luster::PBR::Detector.discover_sets(raw_dir)
+      flat_sets.map(&.name).should eq(["decal"])
+
+      # Recursive discovery prefixes nested stems with relative subpaths without collisions
+      rec_sets = Luster::PBR::Detector.discover_sets(raw_dir, recursive: true)
+      rec_sets.map(&.name).should eq(["decal", "ships/fighter/hull", "ships/frigate/hull"])
+      rec_sets[1][Luster::PBR::Slot::NormalGL].should eq(File.join(fighter_dir, "hull_normal.png"))
+      rec_sets[2][Luster::PBR::Slot::Roughness].should eq(File.join(frigate_dir, "hull_roughness.png"))
+
+      # Cooking recursively discovered sets mirrors directory hierarchy and emits valid res:// .tres files
+      res_root = File.join(dir, "godot")
+      out_dir = File.join(res_root, "textures")
+      opts = Luster::PBR::CookOptions.new(
+        output_dir: out_dir,
+        target: "godot4",
+        res_root: res_root,
+        emit_material: true
+      )
+      results = Luster::PBR::Manifest.cook_directory(raw_dir, opts, recursive: true)
+      results.size.should eq(3)
+
+      File.file?(File.join(out_dir, "decal_albedo.png")).should be_true
+      File.file?(File.join(out_dir, "ships", "fighter", "hull_albedo.png")).should be_true
+      File.file?(File.join(out_dir, "ships", "fighter", "hull_normal.png")).should be_true
+      File.file?(File.join(out_dir, "ships", "fighter", "hull.tres")).should be_true
+      File.file?(File.join(out_dir, "ships", "frigate", "hull_albedo.png")).should be_true
+      File.file?(File.join(out_dir, "ships", "frigate", "hull_orm.png")).should be_true
+      File.file?(File.join(out_dir, "ships", "frigate", "hull.tres")).should be_true
+
+      fighter_tres = File.read(File.join(out_dir, "ships", "fighter", "hull.tres"))
+      fighter_tres.should contain("path=\"res://textures/ships/fighter/hull_albedo.png\"")
+      fighter_tres.should contain("path=\"res://textures/ships/fighter/hull_normal.png\"")
+    end
+  end
+
+  it "safely creates output directories across concurrent fibers and -Dexecution_context" do
+    SpecFixtures.with_temp_dir do |dir|
+      # Stress Luster.mkdir_p across concurrent fibers creating the same deep directory tree
+      20.times do |round|
+        target = File.join(dir, "stress_#{round}", "a", "b", "c", "d")
+        done = Channel(Exception?).new(16)
+        16.times do
+          spawn do
+            begin
+              Luster.mkdir_p(target)
+              done.send(nil)
+            rescue ex : Exception
+              done.send(ex)
+            end
+          end
+        end
+        16.times do
+          err = done.receive
+          err.should be_nil
+        end
+        Dir.exists?(target).should be_true
+      end
+
+      # Concurrently cook 16 distinct sets into the same non-existent nested output_dir
+      src_dir = File.join(dir, "src")
+      Dir.mkdir_p(src_dir)
+      sets = (0...16).map do |i|
+        albedo = File.join(src_dir, "mat_#{i}_albedo.png")
+        Luster.write(albedo, Luster::Image.solid(4, 4, 0.5_f32, 0.5_f32, 0.5_f32))
+        Luster::PBR::Set.new("mat_#{i}", {Luster::PBR::Slot::Albedo => albedo})
+      end
+
+      shared_out = File.join(dir, "nested", "shared", "cooked")
+      opts = Luster::PBR::CookOptions.new(output_dir: shared_out, emit_material: false)
+
+      cook_done = Channel(Exception?).new(sets.size)
+      sets.each do |set|
+        spawn do
+          begin
+            Luster::PBR::Cooker.cook_set(set, opts)
+            cook_done.send(nil)
+          rescue ex : Exception
+            cook_done.send(ex)
+          end
+        end
+      end
+
+      sets.size.times do
+        err = cook_done.receive
+        err.should be_nil
+      end
+
+      sets.each do |set|
+        File.file?(File.join(shared_out, "#{set.name}_albedo.png")).should be_true
+      end
+
+      # Still raises File::AlreadyExistsError when a path component is an existing regular file
+      file_blocker = File.join(dir, "existing_file")
+      File.write(file_blocker, "not a dir")
+      expect_raises(File::AlreadyExistsError) do
+        Luster.mkdir_p(file_blocker)
+      end
+      expect_raises(File::AlreadyExistsError) do
+        Luster.mkdir_p(File.join(file_blocker, "child"))
+      end
+    end
+  end
 end

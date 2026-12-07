@@ -52,7 +52,7 @@ module Luster
   def self.write(path : String, image : Image, format : Format? = nil, quality : Int32 = 90) : Nil
     fmt = format || Format.from_extension(path)
     dir = File.dirname(path)
-    Dir.mkdir_p(dir) unless dir.empty? || dir == "."
+    Luster.mkdir_p(dir)
     File.open(path, "wb") do |file|
       Codec.encode(image, file, fmt, quality)
     end
@@ -71,5 +71,29 @@ module Luster
     Codec.inspect(bytes, path)
   rescue ex : File::Error
     raise Error.new("Cannot inspect '#{path}': #{ex.message}")
+  end
+
+  # Concurrency-safe equivalent of `Dir.mkdir_p` for multi-threaded (`-Dexecution_context`) runs.
+  # Tolerates `File::AlreadyExistsError` races on intermediate and leaf directories while still
+  # raising if an existing path component is not a directory.
+  def self.mkdir_p(path : String) : Nil
+    return if path.empty? || path == "." || Dir.exists?(path)
+
+    normalized = Path.new(path).normalize
+    normalized.each_parent do |parent|
+      next if Dir.exists?(parent)
+      begin
+        Dir.mkdir(parent)
+      rescue ex : File::AlreadyExistsError
+        raise ex unless Dir.exists?(parent)
+      end
+    end
+
+    return if Dir.exists?(normalized)
+    begin
+      Dir.mkdir(normalized)
+    rescue ex : File::AlreadyExistsError
+      raise ex unless Dir.exists?(normalized)
+    end
   end
 end

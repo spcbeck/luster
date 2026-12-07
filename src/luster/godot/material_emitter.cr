@@ -85,7 +85,7 @@ module Luster
           emissive_path: emissive_path
         )
         dir = File.dirname(output_path)
-        Dir.mkdir_p(dir) unless dir.empty? || dir == "."
+        Luster.mkdir_p(dir)
         File.write(output_path, content)
       end
     end
