@@ -1,0 +1,75 @@
+require "./luster/errors"
+require "./luster/color_space"
+require "./luster/image"
+require "./luster/transforms/bleed"
+require "./luster/transforms/normal"
+require "./luster/transforms/resize"
+require "./luster/transforms/pack"
+require "./luster/transforms/mips"
+require "./luster/transforms/sky"
+require "./luster/codec/codec"
+require "./luster/pbr/detector"
+require "./luster/godot/material_emitter"
+require "./luster/godot/import_auditor"
+require "./luster/inspector"
+require "./luster/checker"
+require "./luster/pbr/set"
+require "./luster/pbr/manifest"
+
+# Pure-Crystal PBR & game texture pipeline library and CLI.
+module Luster
+  VERSION = "0.2.0"
+
+  # Decodes raw image bytes into a linear-light `Luster::Image`.
+  def self.decode(bytes : Bytes, color_space : ColorSpace? = nil, format : Format? = nil, filename : String? = nil) : Image
+    Codec.decode(bytes, color_space, format, filename)
+  end
+
+  # Decodes an `IO` stream into a linear-light `Luster::Image`.
+  def self.decode(io : IO, color_space : ColorSpace? = nil, format : Format? = nil, filename : String? = nil) : Image
+    Codec.decode(io, color_space, format, filename)
+  end
+
+  # Encodes a `Luster::Image` into raw image `Bytes`.
+  def self.encode(image : Image, format : Format = Format::PNG, quality : Int32 = 90) : Bytes
+    Codec.encode(image, format, quality)
+  end
+
+  # Encodes a `Luster::Image` directly to an `IO` stream.
+  def self.encode(image : Image, io : IO, format : Format = Format::PNG, quality : Int32 = 90) : Nil
+    Codec.encode(image, io, format, quality)
+  end
+
+  # Reads and decodes an image file from disk.
+  def self.read(path : String, color_space : ColorSpace? = nil) : Image
+    bytes = File.read(path).to_slice
+    Codec.decode(bytes, color_space, nil, path)
+  rescue ex : File::Error
+    raise Error.new("Cannot read '#{path}': #{ex.message}")
+  end
+
+  # Encodes and writes an image to disk, creating parent directories if needed.
+  def self.write(path : String, image : Image, format : Format? = nil, quality : Int32 = 90) : Nil
+    fmt = format || Format.from_extension(path)
+    dir = File.dirname(path)
+    Dir.mkdir_p(dir) unless dir.empty? || dir == "."
+    File.open(path, "wb") do |file|
+      Codec.encode(image, file, fmt, quality)
+    end
+  rescue ex : File::Error
+    raise Error.new("Cannot write '#{path}': #{ex.message}")
+  end
+
+  # Inspects image metadata from raw bytes without decoding pixel buffers.
+  def self.inspect(bytes : Bytes, filename : String? = nil, format : Format? = nil) : ImageInfo
+    Codec.inspect(bytes, filename, format)
+  end
+
+  # Inspects image metadata from a file on disk without decoding pixel buffers.
+  def self.inspect_file(path : String) : ImageInfo
+    bytes = File.read(path).to_slice
+    Codec.inspect(bytes, path)
+  rescue ex : File::Error
+    raise Error.new("Cannot inspect '#{path}': #{ex.message}")
+  end
+end

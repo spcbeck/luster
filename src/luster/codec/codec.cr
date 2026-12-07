@@ -1,0 +1,369 @@
+require "json"
+require "./tga"
+require "./crimage"
+require "./hdr"
+require "./ktx2"
+require "./dds"
+
+module Luster
+  # Supported image and GPU container formats in luster v0.2.
+  enum Format
+    PNG
+    JPEG
+    WebP
+    TGA
+    HDR
+    KTX2
+    DDS
+
+    def extension : String
+      case self
+      when PNG  then ".png"
+      when JPEG then ".jpg"
+      when WebP then ".webp"
+      when TGA  then ".tga"
+      when HDR  then ".hdr"
+      when KTX2 then ".ktx2"
+      when DDS  then ".dds"
+      else           ".png"
+      end
+    end
+
+    def label : String
+      case self
+      when PNG  then "png"
+      when JPEG then "jpg"
+      when WebP then "webp"
+      when TGA  then "tga"
+      when HDR  then "hdr"
+      when KTX2 then "ktx2"
+      when DDS  then "dds"
+      else           "png"
+      end
+    end
+
+    def gpu_container? : Bool
+      self == KTX2 || self == DDS
+    end
+
+    def self.parse(str : String) : Format
+      case str.strip.downcase.lstrip('.')
+      when "png"         then PNG
+      when "jpg", "jpeg" then JPEG
+      when "webp"        then WebP
+      when "tga"         then TGA
+      when "hdr", "rgbe" then HDR
+      when "ktx2"        then KTX2
+      when "dds"         then DDS
+      else
+        raise ValidationError.new("Unsupported format '#{str}' (expected png, jpg, webp, tga, hdr, ktx2, or dds)")
+      end
+    end
+
+    def self.from_extension?(path : String) : Format?
+      case File.extname(path).downcase
+      when ".png"          then PNG
+      when ".jpg", ".jpeg" then JPEG
+      when ".webp"         then WebP
+      when ".tga"          then TGA
+      when ".hdr"          then HDR
+      when ".ktx2"         then KTX2
+      when ".dds"          then DDS
+      else                      nil
+      end
+    end
+
+    def self.from_extension(path : String) : Format
+      from_extension?(path) || raise FormatError.new("Unknown image file extension for '#{path}'")
+    end
+
+    # Detects image format from magic bytes, falling back to filename extension for TGA.
+    def self.detect(bytes : Bytes, filename : String? = nil) : Format
+      if bytes.size >= 8 && bytes[0, 8] == "\x89PNG\r\n\x1a\n".to_slice
+        return PNG
+      end
+      if bytes.size >= 3 && bytes[0] == 0xFF_u8 && bytes[1] == 0xD8_u8 && bytes[2] == 0xFF_u8
+        return JPEG
+      end
+      if bytes.size >= 12 && bytes[0, 4] == "RIFF".to_slice && bytes[8, 4] == "WEBP".to_slice
+        return WebP
+      end
+      if Codec::KTX2.looks_like_ktx2?(bytes)
+        return KTX2
+      end
+      if Codec::DDS.looks_like_dds?(bytes)
+        return DDS
+      end
+      if Codec::HDR.looks_like_hdr?(bytes)
+        return HDR
+      end
+      if filename && File.extname(filename).downcase == ".tga" && Codec::TGA.looks_like_tga?(bytes)
+        return TGA
+      end
+      if Codec::TGA.looks_like_tga?(bytes)
+        return TGA
+      end
+      if fname = filename
+        if ext_fmt = from_extension?(fname)
+          return ext_fmt
+        end
+      end
+      raise FormatError.new("Unable to detect image format#{filename ? " for '#{filename}'" : ""}")
+    end
+  end
+
+  # Lightweight header-only metadata returned by `Luster.inspect`.
+  struct ImageInfo
+    include JSON::Serializable
+
+    getter path : String?
+    getter format : String
+    getter width : Int32
+    getter height : Int32
+    getter channels : Int32
+    getter bit_depth : Int32
+    getter has_alpha : Bool
+    getter power_of_two : Bool
+    getter file_size : Int64
+    getter mip_levels : Int32
+    getter face_count : Int32
+    getter gpu_format : String?
+    getter supercompression : String?
+
+    def initialize(
+      @format : String,
+      @width : Int32,
+      @height : Int32,
+      @channels : Int32,
+      @bit_depth : Int32,
+      @has_alpha : Bool,
+      @file_size : Int64,
+      @path : String? = nil,
+      @mip_levels : Int32 = 1,
+      @face_count : Int32 = 1,
+      @gpu_format : String? = nil,
+      @supercompression : String? = nil,
+    )
+      @power_of_two = Image.power_of_two?(@width) && Image.power_of_two?(@height)
+    end
+  end
+
+  module Codec
+    PNG_MAGIC = "\x89PNG\r\n\x1a\n".to_slice
+
+    def self.decode(bytes : Bytes, color_space : ColorSpace? = nil, format : Format? = nil, filename : String? = nil) : Image
+      fmt = format || Format.detect(bytes, filename)
+      case fmt
+      when .tga?
+        TGA.decode(bytes, color_space || ColorSpace::SRGB)
+      when .hdr?
+        HDR.decode(bytes, color_space || ColorSpace::HDR)
+      when .ktx2?
+        container = KTX2.decode(bytes, color_space)
+        container.mip_levels[0][0]
+      when .dds?
+        container = DDS.decode(bytes, color_space)
+        container.mip_levels[0][0]
+      else
+        CrImageAdapter.decode(bytes, fmt, color_space || ColorSpace::SRGB)
+      end
+    end
+
+    def self.decode(io : IO, color_space : ColorSpace? = nil, format : Format? = nil, filename : String? = nil) : Image
+      bytes = io.getb_to_end
+      decode(bytes, color_space, format, filename)
+    end
+
+    def self.encode(image : Image, io : IO, format : Format = Format::PNG, quality : Int32 = 90) : Nil
+      case format
+      when .tga?
+        TGA.encode(image, io)
+      when .hdr?
+        HDR.encode(image, io)
+      when .ktx2?
+        KTX2.encode(image, io)
+      when .dds?
+        DDS.encode(image, io)
+      else
+        CrImageAdapter.encode(image, io, format, quality)
+      end
+    end
+
+    def self.encode(image : Image, format : Format = Format::PNG, quality : Int32 = 90) : Bytes
+      io = IO::Memory.new
+      encode(image, io, format, quality)
+      io.to_slice
+    end
+
+    def self.inspect(bytes : Bytes, filename : String? = nil, format : Format? = nil) : ImageInfo
+      fmt = format || Format.detect(bytes, filename)
+      file_size = bytes.size.to_i64
+
+      case fmt
+      when .png?
+        inspect_png(bytes, file_size, filename)
+      when .jpeg?
+        inspect_jpeg(bytes, file_size, filename)
+      when .web_p?
+        inspect_webp(bytes, file_size, filename)
+      when .tga?
+        tga = TGA.inspect(bytes)
+        ImageInfo.new(
+          format: fmt.label,
+          width: tga.width,
+          height: tga.height,
+          channels: tga.channels,
+          bit_depth: tga.bit_depth,
+          has_alpha: tga.has_alpha,
+          file_size: file_size,
+          path: filename
+        )
+      when .hdr?
+        hdr = HDR.inspect(bytes)
+        ImageInfo.new(
+          format: fmt.label,
+          width: hdr.width,
+          height: hdr.height,
+          channels: 3,
+          bit_depth: 32,
+          has_alpha: false,
+          file_size: file_size,
+          path: filename
+        )
+      when .ktx2?
+        k = KTX2.inspect(bytes)
+        ImageInfo.new(
+          format: fmt.label,
+          width: k.width,
+          height: k.height,
+          channels: k.channels,
+          bit_depth: k.bit_depth,
+          has_alpha: k.has_alpha,
+          file_size: file_size,
+          path: filename,
+          mip_levels: k.level_count,
+          face_count: k.face_count,
+          gpu_format: k.vk_format_name,
+          supercompression: k.supercompression_name
+        )
+      when .dds?
+        d = DDS.inspect(bytes)
+        ImageInfo.new(
+          format: fmt.label,
+          width: d.width,
+          height: d.height,
+          channels: d.channels,
+          bit_depth: d.bit_depth,
+          has_alpha: d.has_alpha,
+          file_size: file_size,
+          path: filename,
+          mip_levels: d.level_count,
+          face_count: d.face_count,
+          gpu_format: d.format_name
+        )
+      else
+        raise FormatError.new("Unsupported format #{fmt}")
+      end
+    end
+
+    private def self.inspect_png(bytes : Bytes, file_size : Int64, filename : String?) : ImageInfo
+      raise FormatError.new("Truncated PNG header") if bytes.size < 29
+      raise FormatError.new("Invalid PNG signature") unless bytes[0, 8] == PNG_MAGIC
+      chunk_type = String.new(bytes[12, 4])
+      raise FormatError.new("PNG missing IHDR chunk") unless chunk_type == "IHDR"
+
+      width = IO::ByteFormat::BigEndian.decode(UInt32, bytes[16, 4]).to_i32
+      height = IO::ByteFormat::BigEndian.decode(UInt32, bytes[20, 4]).to_i32
+      bit_depth = bytes[24].to_i32
+      color_type = bytes[25]
+
+      channels, has_alpha = case color_type
+                            when 0_u8 then {1, false}
+                            when 2_u8 then {3, false}
+                            when 3_u8 then {3, false}
+                            when 4_u8 then {2, true}
+                            when 6_u8 then {4, true}
+                            else           {4, true}
+                            end
+
+      ImageInfo.new(
+        format: Format::PNG.label,
+        width: width,
+        height: height,
+        channels: channels,
+        bit_depth: bit_depth,
+        has_alpha: has_alpha,
+        file_size: file_size,
+        path: filename
+      )
+    end
+
+    private def self.inspect_jpeg(bytes : Bytes, file_size : Int64, filename : String?) : ImageInfo
+      raise FormatError.new("Invalid JPEG signature") if bytes.size < 4 || bytes[0] != 0xFF_u8 || bytes[1] != 0xD8_u8
+
+      pos = 2
+      while pos + 1 < bytes.size
+        while pos < bytes.size && bytes[pos] != 0xFF_u8
+          pos += 1
+        end
+        while pos < bytes.size && bytes[pos] == 0xFF_u8
+          pos += 1
+        end
+        break if pos >= bytes.size
+
+        marker = bytes[pos]
+        pos += 1
+
+        next if marker == 0x00_u8 || (marker >= 0xD0_u8 && marker <= 0xD9_u8)
+        break if marker == 0xDA_u8
+
+        raise FormatError.new("Truncated JPEG marker segment") if pos + 2 > bytes.size
+        seg_len = IO::ByteFormat::BigEndian.decode(UInt16, bytes[pos, 2]).to_i32
+        raise FormatError.new("Invalid JPEG segment length") if seg_len < 2 || pos + seg_len > bytes.size
+
+        # SOF0 (0xC0), SOF1 (0xC1), SOF2 (0xC2)
+        if marker.in?(0xC0_u8, 0xC1_u8, 0xC2_u8)
+          raise FormatError.new("Truncated JPEG SOF segment") if seg_len < 8
+          bit_depth = bytes[pos + 2].to_i32
+          height = IO::ByteFormat::BigEndian.decode(UInt16, bytes[pos + 3, 2]).to_i32
+          width = IO::ByteFormat::BigEndian.decode(UInt16, bytes[pos + 5, 2]).to_i32
+          channels = bytes[pos + 7].to_i32
+          return ImageInfo.new(
+            format: Format::JPEG.label,
+            width: width,
+            height: height,
+            channels: channels,
+            bit_depth: bit_depth,
+            has_alpha: false,
+            file_size: file_size,
+            path: filename
+          )
+        end
+
+        pos += seg_len
+      end
+
+      raise FormatError.new("JPEG missing Start Of Frame (SOF) marker")
+    end
+
+    private def self.inspect_webp(bytes : Bytes, file_size : Int64, filename : String?) : ImageInfo
+      cfg = CrImage::WEBP.read_config(IO::Memory.new(bytes))
+      has_alpha = cfg.color_model.name.includes?("RGBA")
+      channels = has_alpha ? 4 : 3
+      ImageInfo.new(
+        format: Format::WebP.label,
+        width: cfg.width,
+        height: cfg.height,
+        channels: channels,
+        bit_depth: 8,
+        has_alpha: has_alpha,
+        file_size: file_size,
+        path: filename
+      )
+    rescue ex : Luster::Error
+      raise ex
+    rescue ex
+      raise FormatError.new("Failed to inspect WebP: #{ex.message}")
+    end
+  end
+end

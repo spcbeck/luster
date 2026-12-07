@@ -1,0 +1,17 @@
+Globs:
+  - src/**/*.cr
+  - spec/**/*.cr
+
+# CLI parsers, binary decoders, and image transforms are branch-heavy;
+# disable strict cyclomatic complexity limits.
+Metrics/CyclomaticComplexity:
+  Enabled: false
+
+# Allow `.not_nil!` assertions in specs while enforcing nil-safe narrowing in src/.
+Lint/NotNil:
+  Excluded:
+    - spec/**/*.cr
+
+# Allow short graphics/math block parameter names.
+Naming/BlockParameterName:
+  AllowedNames: [a, b, c, e, g, i, j, k, n, r, v, w, x, y, z, ch, dx, dy, ex, id, io, k1, k2, v1, v2]

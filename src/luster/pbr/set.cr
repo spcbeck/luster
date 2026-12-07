@@ -1,0 +1,226 @@
+module Luster
+  module PBR
+    enum NormalConvention
+      Auto
+      GL
+      DX
+
+      def self.parse(str : String) : NormalConvention
+        case str.strip.downcase
+        when "auto" then Auto
+        when "gl"   then GL
+        when "dx"   then DX
+        else
+          raise ValidationError.new("Unsupported normal_convention '#{str}' (expected auto, gl, or dx)")
+        end
+      end
+    end
+
+    struct CookOptions
+      property output_dir : String
+      property target : String?
+      property res_root : String?
+      property max_size : Int32?
+      property format : Format
+      property quality : Int32
+      property filter : Transforms::Resize::Filter
+      property normal_convention : NormalConvention
+      property bleed : Bool
+      property bleed_radius : Int32
+      property emit_material : Bool
+      property strict : Bool
+      property force : Bool
+      property jobs : Int32
+
+      def initialize(
+        @output_dir : String = ".",
+        @target : String? = nil,
+        @res_root : String? = nil,
+        @max_size : Int32? = nil,
+        @format : Format = Format::PNG,
+        @quality : Int32 = 90,
+        @filter : Transforms::Resize::Filter = Transforms::Resize::Filter::Lanczos,
+        @normal_convention : NormalConvention = NormalConvention::Auto,
+        @bleed : Bool = false,
+        @bleed_radius : Int32 = 8,
+        @emit_material : Bool = true,
+        @strict : Bool = false,
+        @force : Bool = false,
+        @jobs : Int32 = 4,
+      )
+      end
+
+      def options_signature : String
+        String.build do |io|
+          io << "target=" << (@target || "")
+          io << "|res_root=" << (@res_root || "")
+          io << "|max_size=" << (@max_size || "")
+          io << "|format=" << @format.label
+          io << "|quality=" << @quality
+          io << "|filter=" << @filter
+          io << "|norm=" << @normal_convention
+          io << "|bleed=" << @bleed
+          io << "|radius=" << @bleed_radius
+          io << "|emit=" << @emit_material
+          io << "|strict=" << @strict
+        end
+      end
+    end
+
+    # A grouped PBR material texture set.
+    struct Set
+      getter name : String
+      getter slots : Hash(Slot, String)
+
+      def initialize(@name : String, @slots : Hash(Slot, String))
+      end
+
+      def [](slot : Slot) : String?
+        @slots[slot]?
+      end
+
+      def has_orm_inputs? : Bool
+        @slots.has_key?(Slot::ORM) ||
+          @slots.has_key?(Slot::AO) ||
+          @slots.has_key?(Slot::Roughness) ||
+          @slots.has_key?(Slot::Glossiness) ||
+          @slots.has_key?(Slot::Metallic)
+      end
+    end
+
+    struct CookResult
+      getter name : String
+      getter outputs : Array(String)
+      getter warnings : Array(String)
+      getter skipped : Bool
+
+      def initialize(@name : String, @outputs : Array(String), @warnings : Array(String) = [] of String, @skipped : Bool = false)
+      end
+    end
+
+    # Compiles a `PBR::Set` into normalized textures (`_albedo`, `_orm`, `_normal`, `_emissive`)
+    # and optional Godot 4 `ORMMaterial3D` `.tres` materials.
+    module Cooker
+      def self.cook_set(set : Set, options : CookOptions) : CookResult
+        Dir.mkdir_p(options.output_dir)
+        ext = options.format.extension
+        warnings = [] of String
+        outputs = [] of String
+
+        albedo_out : String? = nil
+        orm_out : String? = nil
+        normal_out : String? = nil
+        emissive_out : String? = nil
+
+        if albedo_path = set[Slot::Albedo]
+          img = Luster.read(albedo_path, color_space: ColorSpace::SRGB)
+          processed = Transforms::Resize.call(
+            img,
+            max_size: options.max_size,
+            filter: options.filter,
+            bleed: options.bleed,
+            bleed_radius: options.bleed_radius
+          )
+          out_path = File.join(options.output_dir, "#{set.name}_albedo#{ext}")
+          Luster.write(out_path, processed, format: options.format, quality: options.quality)
+          albedo_out = out_path
+          outputs << out_path
+        end
+
+        if set.has_orm_inputs?
+          orm_img = if existing_orm = set[Slot::ORM]
+                      unless set[Slot::AO] || set[Slot::Roughness] || set[Slot::Glossiness] || set[Slot::Metallic]
+                        raw_orm = Luster.read(existing_orm, color_space: ColorSpace::Linear)
+                        Transforms::Resize.call(raw_orm, max_size: options.max_size, filter: options.filter)
+                      else
+                        pack_orm_from_set(set, options, warnings)
+                      end
+                    else
+                      pack_orm_from_set(set, options, warnings)
+                    end
+          out_path = File.join(options.output_dir, "#{set.name}_orm#{ext}")
+          Luster.write(out_path, orm_img, format: options.format, quality: options.quality)
+          orm_out = out_path
+          outputs << out_path
+        end
+
+        if normal_img = build_normal(set, options)
+          out_path = File.join(options.output_dir, "#{set.name}_normal#{ext}")
+          Luster.write(out_path, normal_img, format: options.format, quality: options.quality)
+          normal_out = out_path
+          outputs << out_path
+        end
+
+        if emissive_path = set[Slot::Emissive]
+          img = Luster.read(emissive_path, color_space: ColorSpace::SRGB)
+          processed = Transforms::Resize.call(img, max_size: options.max_size, filter: options.filter)
+          out_path = File.join(options.output_dir, "#{set.name}_emissive#{ext}")
+          Luster.write(out_path, processed, format: options.format, quality: options.quality)
+          emissive_out = out_path
+          outputs << out_path
+        end
+
+        if options.target == "godot4" && options.emit_material
+          if res_root = options.res_root
+            tres_path = File.join(options.output_dir, "#{set.name}.tres")
+            Godot::MaterialEmitter.write(
+              output_path: tres_path,
+              res_root: res_root,
+              albedo_path: albedo_out,
+              orm_path: orm_out,
+              normal_path: normal_out,
+              emissive_path: emissive_out
+            )
+            outputs << tres_path
+          else
+            warnings << "Skipping .tres emission for '#{set.name}' (--res-root not specified)"
+          end
+        end
+
+        CookResult.new(set.name, outputs, warnings, skipped: false)
+      end
+
+      private def self.pack_orm_from_set(set : Set, options : CookOptions, warnings : Array(String)) : Image
+        ao = set[Slot::AO].try { |p| Luster.read(p, color_space: ColorSpace::Linear) }
+        rough = set[Slot::Roughness].try { |p| Luster.read(p, color_space: ColorSpace::Linear) }
+        gloss = rough ? nil : set[Slot::Glossiness].try { |p| Luster.read(p, color_space: ColorSpace::Linear) }
+        if rough && set[Slot::Glossiness]
+          warnings << "Set '#{set.name}' has both roughness and glossiness maps; using roughness"
+        end
+        metal = set[Slot::Metallic].try { |p| Luster.read(p, color_space: ColorSpace::Linear) }
+
+        Transforms::Pack.orm(
+          ao: ao,
+          roughness: rough,
+          glossiness: gloss,
+          metallic: metal,
+          max_size: options.max_size,
+          strict: options.strict,
+          warnings: warnings
+        )
+      end
+
+      private def self.build_normal(set : Set, options : CookOptions) : Image?
+        if gl_path = set[Slot::NormalGL]
+          img = Luster.read(gl_path, color_space: ColorSpace::Linear)
+          img = Transforms::Normal.flip_y(img) if options.normal_convention.dx?
+          return Transforms::Resize.call(img, max_size: options.max_size, filter: options.filter, normal_map: true)
+        end
+
+        if dx_path = set[Slot::NormalDX]
+          img = Luster.read(dx_path, color_space: ColorSpace::Linear)
+          img = Transforms::Normal.flip_y(img) unless options.normal_convention.gl?
+          return Transforms::Resize.call(img, max_size: options.max_size, filter: options.filter, normal_map: true)
+        end
+
+        if height_path = set[Slot::Height]
+          img = Luster.read(height_path, color_space: ColorSpace::Linear)
+          norm = Transforms::Normal.from_height(img)
+          return Transforms::Resize.call(norm, max_size: options.max_size, filter: options.filter, normal_map: true)
+        end
+
+        nil
+      end
+    end
+  end
+end

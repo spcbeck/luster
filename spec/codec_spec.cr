@@ -1,0 +1,121 @@
+require "./spec_helper"
+
+describe Luster::Codec do
+  it "round-trips PNG in memory via Bytes and IO" do
+    img = Luster::Image.new(4, 4, Luster::ColorSpace::Linear)
+    img.set_pixel(0, 0, 1.0_f32, 0.0_f32, 0.0_f32, 1.0_f32)
+    img.set_pixel(1, 0, 0.0_f32, 1.0_f32, 0.0_f32, 0.5_f32)
+    img.set_pixel(2, 1, 0.2_f32, 0.4_f32, 0.8_f32, 1.0_f32)
+
+    bytes = Luster.encode(img, format: Luster::Format::PNG)
+    info = Luster.inspect(bytes)
+    info.format.should eq("png")
+    info.width.should eq(4)
+    info.height.should eq(4)
+    info.power_of_two.should be_true
+
+    decoded = Luster.decode(IO::Memory.new(bytes), color_space: Luster::ColorSpace::Linear)
+    r0, g0, b0, a0 = decoded.pixel(0, 0)
+    r0.should be_close(1.0_f32, 1e-3_f32)
+    g0.should be_close(0.0_f32, 1e-3_f32)
+    b0.should be_close(0.0_f32, 1e-3_f32)
+    a0.should be_close(1.0_f32, 1e-3_f32)
+
+    r1, g1, b1, a1 = decoded.pixel(1, 0)
+    r1.should be_close(0.0_f32, 1e-3_f32)
+    g1.should be_close(1.0_f32, 1e-3_f32)
+    b1.should be_close(0.0_f32, 1e-3_f32)
+    a1.should be_close(128.0_f32 / 255.0_f32, 1e-2_f32)
+  end
+
+  it "preserves RGB values on fully transparent pixels through PNG encode/decode" do
+    img = Luster::Image.new(2, 2, Luster::ColorSpace::Linear)
+    img.set_pixel(0, 0, 1.0_f32, 0.5_f32, 0.25_f32, 0.0_f32)
+    img.set_pixel(1, 0, 1.0_f32, 0.5_f32, 0.25_f32, 1.0_f32)
+
+    bytes = Luster.encode(img, format: Luster::Format::PNG)
+    decoded = Luster.decode(bytes, color_space: Luster::ColorSpace::Linear)
+    r, g, b, a = decoded.pixel(0, 0)
+    r.should be_close(1.0_f32, 1e-2_f32)
+    g.should be_close(0.5_f32, 1e-2_f32)
+    b.should be_close(0.25_f32, 1e-2_f32)
+    a.should eq(0.0_f32)
+  end
+
+  it "round-trips WebP and inspects JPEG headers" do
+    img = SpecFixtures.checkerboard(8, 8, cell_size: 2, color_space: Luster::ColorSpace::SRGB)
+
+    webp_bytes = Luster.encode(img, format: Luster::Format::WebP)
+    webp_info = Luster.inspect(webp_bytes)
+    webp_info.format.should eq("webp")
+    webp_info.width.should eq(8)
+    webp_info.height.should eq(8)
+
+    decoded_webp = Luster.decode(webp_bytes, color_space: Luster::ColorSpace::SRGB)
+    r, _, _, _ = decoded_webp.pixel(0, 0)
+    r.should be_close(1.0_f32, 1e-3_f32)
+
+    jpg_bytes = Luster.encode(img, format: Luster::Format::JPEG, quality: 95)
+    jpg_info = Luster.inspect(jpg_bytes)
+    jpg_info.format.should eq("jpg")
+    jpg_info.width.should eq(8)
+    jpg_info.height.should eq(8)
+    jpg_info.has_alpha.should be_false
+
+    decoded_jpg = Luster.decode(jpg_bytes, color_space: Luster::ColorSpace::SRGB)
+    decoded_jpg.width.should eq(8)
+    decoded_jpg.height.should eq(8)
+  end
+
+  it "decodes and encodes uncompressed and RLE TGA with top-left and bottom-left origins" do
+    img = Luster::Image.new(4, 2, Luster::ColorSpace::Linear)
+    img.set_pixel(0, 0, 1.0_f32, 0.0_f32, 0.0_f32, 1.0_f32)
+    img.set_pixel(3, 1, 0.0_f32, 0.0_f32, 1.0_f32, 0.5_f32)
+
+    raw_tga = Luster.encode(img, format: Luster::Format::TGA)
+    tga_info = Luster.inspect(raw_tga, filename: "test.tga")
+    tga_info.format.should eq("tga")
+    tga_info.width.should eq(4)
+    tga_info.height.should eq(2)
+    tga_info.has_alpha.should be_true
+
+    decoded = Luster.decode(raw_tga, color_space: Luster::ColorSpace::Linear, filename: "test.tga")
+    r0, g0, b0, a0 = decoded.pixel(0, 0)
+    r0.should be_close(1.0_f32, 1e-2_f32)
+    g0.should be_close(0.0_f32, 1e-2_f32)
+    b0.should be_close(0.0_f32, 1e-2_f32)
+    a0.should be_close(1.0_f32, 1e-2_f32)
+
+    r3, g3, b3, a3 = decoded.pixel(3, 1)
+    r3.should be_close(0.0_f32, 1e-2_f32)
+    g3.should be_close(0.0_f32, 1e-2_f32)
+    b3.should be_close(1.0_f32, 1e-2_f32)
+    a3.should be_close(0.5_f32, 1e-2_f32)
+
+    # RLE TGA round-trip
+    rle_io = IO::Memory.new
+    Luster::Codec::TGA.encode(img, rle_io, rle: true)
+    decoded_rle = Luster::Codec::TGA.decode(rle_io.to_slice, color_space: Luster::ColorSpace::Linear)
+    decoded_rle.pixel(0, 0)[0].should be_close(1.0_f32, 1e-2_f32)
+    decoded_rle.pixel(3, 1)[2].should be_close(1.0_f32, 1e-2_f32)
+
+    # Bottom-left origin 24-bit TGA fixture
+    bl_header = Bytes.new(18, 0_u8)
+    bl_header[2] = 2_u8
+    IO::ByteFormat::LittleEndian.encode(2_u16, bl_header[12, 2])
+    IO::ByteFormat::LittleEndian.encode(2_u16, bl_header[14, 2])
+    bl_header[16] = 24_u8
+    bl_header[17] = 0x00_u8 # bottom-left origin
+    # Bottom row (y=1): blue, green; Top row (y=0): red, white
+    bl_pixels = Bytes[
+      255, 0, 0, 0, 255, 0,
+      0, 0, 255, 255, 255, 255,
+    ]
+    bl_buf = IO::Memory.new
+    bl_buf.write(bl_header)
+    bl_buf.write(bl_pixels)
+    bl_decoded = Luster::Codec::TGA.decode(bl_buf.to_slice, color_space: Luster::ColorSpace::Linear)
+    bl_decoded.pixel(0, 0)[0].should be_close(1.0_f32, 1e-3_f32) # red at top-left
+    bl_decoded.pixel(0, 1)[2].should be_close(1.0_f32, 1e-3_f32) # blue at bottom-left
+  end
+end

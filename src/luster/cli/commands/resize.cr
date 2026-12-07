@@ -1,0 +1,81 @@
+require "option_parser"
+
+module Luster
+  module CLI
+    module Commands
+      module Resize
+        def self.run(args : Array(String), stdout : IO, stderr : IO) : Int32
+          output_path : String? = nil
+          width : Int32? = nil
+          height : Int32? = nil
+          max_size : Int32? = nil
+          color_space = ColorSpace::SRGB
+          normal_mode = false
+          filter = Transforms::Resize::Filter::Lanczos
+          bleed = false
+          bleed_radius = 8
+          explicit_format : Format? = nil
+          quality = 90
+          show_help = false
+          positionals = [] of String
+
+          parser = OptionParser.new do |p|
+            p.banner = "Usage: luster resize <input> -o <out> [options]"
+            p.on("-o FILE", "--output FILE", "Output image path") { |v| output_path = v }
+            p.on("--width PX", "Target width in pixels") { |v| width = v.to_i32 }
+            p.on("--height PX", "Target height in pixels") { |v| height = v.to_i32 }
+            p.on("--max-size PX", "Downscale largest edge to PX preserving aspect ratio") { |v| max_size = v.to_i32 }
+            p.on("--color-space CS", "Input/output color space: srgb (default) or linear") { |v| color_space = ColorSpace.parse(v) }
+            p.on("--normal", "Normal-map mode (forces linear + post-resize renormalization)") { normal_mode = true }
+            p.on("--filter NAME", "Resampling filter: lanczos (default), bicubic, bilinear, box") { |v| filter = Transforms::Resize::Filter.parse(v) }
+            p.on("--bleed", "Apply alpha-edge bleed before resizing") { bleed = true }
+            p.on("--bleed-radius PX", "Alpha-edge bleed radius (default 8)") { |v| bleed_radius = v.to_i32 }
+            p.on("--format FMT", "Output format: png (default), webp, jpg, tga") { |v| explicit_format = Format.parse(v) }
+            p.on("--quality Q", "JPEG quality 1-100 (default 90)") { |v| quality = v.to_i32 }
+            p.on("-h", "--help", "Show help") { show_help = true }
+            p.unknown_args do |remaining|
+              positionals.concat(remaining)
+            end
+          end
+
+          parser.parse(args)
+          if show_help
+            stdout.puts parser
+            return 0
+          end
+
+          if positionals.size != 1
+            stderr.puts "Error: provide exactly one input image"
+            stderr.puts parser
+            return 1
+          end
+
+          out_file = output_path
+          if out_file.nil? || out_file.empty?
+            stderr.puts "Error: -o <out> is required"
+            stderr.puts parser
+            return 1
+          end
+
+          cs = normal_mode ? ColorSpace::Linear : color_space
+          img = Luster.read(positionals[0], color_space: cs)
+          result = Transforms::Resize.call(
+            img,
+            width: width,
+            height: height,
+            max_size: max_size,
+            filter: filter,
+            normal_map: normal_mode,
+            bleed: bleed,
+            bleed_radius: bleed_radius
+          )
+
+          fmt = Formatters.resolve_output_format(out_file, explicit_format)
+          Luster.write(out_file, result, format: fmt, quality: quality)
+          stdout.puts "Wrote #{out_file} (#{result.width}x#{result.height}, #{fmt.label})"
+          0
+        end
+      end
+    end
+  end
+end

@@ -1,0 +1,201 @@
+require "json"
+
+module Luster
+  # GPU VRAM compression target used for budget estimation and checks.
+  enum VramFormat
+    RGBA8
+    BC7
+    ETC2
+    ASTC
+
+    def self.parse(str : String) : VramFormat
+      case str.strip.downcase
+      when "rgba8"            then RGBA8
+      when "bc7", "bptc"      then BC7
+      when "etc2"             then ETC2
+      when "astc", "astc_4x4" then ASTC
+      else
+        raise ValidationError.new("Unsupported VRAM format '#{str}' (expected rgba8, bc7, etc2, or astc)")
+      end
+    end
+
+    def label : String
+      case self
+      when RGBA8 then "rgba8"
+      when BC7   then "bc7"
+      when ETC2  then "etc2"
+      when ASTC  then "astc"
+      else            "bc7"
+      end
+    end
+  end
+
+  # Estimated GPU VRAM footprints (base + full mipmap chain).
+  struct VramEstimate
+    include JSON::Serializable
+
+    getter rgba8_bytes : Int64
+    getter rgba8_mipmapped_bytes : Int64
+    getter bc7_bytes : Int64
+    getter etc2_bytes : Int64
+    getter astc_4x4_bytes : Int64
+
+    def initialize(
+      @rgba8_bytes : Int64,
+      @rgba8_mipmapped_bytes : Int64,
+      @bc7_bytes : Int64,
+      @etc2_bytes : Int64,
+      @astc_4x4_bytes : Int64,
+    )
+    end
+
+    def self.from_dimensions(width : Int32, height : Int32, has_alpha : Bool, face_count : Int32 = 1) : VramEstimate
+      faces = Math.max(1, face_count).to_i64
+      base_rgba8 = width.to_i64 * height.to_i64 * 4_i64 * faces
+      mip_rgba8 = 0_i64
+      bc7 = 0_i64
+      etc2 = 0_i64
+      astc = 0_i64
+
+      mw = width
+      mh = height
+      etc2_block_bytes = has_alpha ? 16_i64 : 8_i64
+
+      loop do
+        mip_rgba8 += mw.to_i64 * mh.to_i64 * 4_i64 * faces
+        blocks_x = ((mw + 3) // 4).to_i64
+        blocks_y = ((mh + 3) // 4).to_i64
+        blocks = blocks_x * blocks_y * faces
+        bc7 += blocks * 16_i64
+        etc2 += blocks * etc2_block_bytes
+        astc += blocks * 16_i64
+
+        break if mw == 1 && mh == 1
+        mw = Math.max(1, mw // 2)
+        mh = Math.max(1, mh // 2)
+      end
+
+      new(
+        rgba8_bytes: base_rgba8,
+        rgba8_mipmapped_bytes: mip_rgba8,
+        bc7_bytes: bc7,
+        etc2_bytes: etc2,
+        astc_4x4_bytes: astc
+      )
+    end
+
+    def bytes_for(format : VramFormat) : Int64
+      case format
+      when .rgba8? then @rgba8_mipmapped_bytes
+      when .bc7?   then @bc7_bytes
+      when .etc2?  then @etc2_bytes
+      when .astc?  then @astc_4x4_bytes
+      else              @bc7_bytes
+      end
+    end
+
+    def +(other : VramEstimate) : VramEstimate
+      VramEstimate.new(
+        rgba8_bytes: @rgba8_bytes + other.rgba8_bytes,
+        rgba8_mipmapped_bytes: @rgba8_mipmapped_bytes + other.rgba8_mipmapped_bytes,
+        bc7_bytes: @bc7_bytes + other.bc7_bytes,
+        etc2_bytes: @etc2_bytes + other.etc2_bytes,
+        astc_4x4_bytes: @astc_4x4_bytes + other.astc_4x4_bytes
+      )
+    end
+
+    def self.zero : VramEstimate
+      new(0_i64, 0_i64, 0_i64, 0_i64, 0_i64)
+    end
+  end
+
+  module Inspector
+    struct Entry
+      include JSON::Serializable
+
+      getter path : String
+      getter format : String
+      getter width : Int32
+      getter height : Int32
+      getter channels : Int32
+      getter bit_depth : Int32
+      getter has_alpha : Bool
+      getter power_of_two : Bool
+      getter file_size : Int64
+      getter mip_levels : Int32
+      getter face_count : Int32
+      getter gpu_format : String?
+      getter supercompression : String?
+      getter vram : VramEstimate
+
+      def initialize(info : ImageInfo, @vram : VramEstimate)
+        @path = info.path || ""
+        @format = info.format
+        @width = info.width
+        @height = info.height
+        @channels = info.channels
+        @bit_depth = info.bit_depth
+        @has_alpha = info.has_alpha
+        @power_of_two = info.power_of_two
+        @file_size = info.file_size
+        @mip_levels = info.mip_levels
+        @face_count = info.face_count
+        @gpu_format = info.gpu_format
+        @supercompression = info.supercompression
+      end
+    end
+
+    struct Report
+      include JSON::Serializable
+
+      getter files : Array(Entry)
+      getter total_disk_bytes : Int64
+      getter total_vram : VramEstimate
+
+      def initialize(@files : Array(Entry), @total_disk_bytes : Int64, @total_vram : VramEstimate)
+      end
+    end
+
+    def self.collect_files(paths : Array(String), recursive : Bool = true) : Array(String)
+      files = [] of String
+      paths.each do |path|
+        if File.file?(path)
+          files << path
+        elsif Dir.exists?(path)
+          scan_dir(path, recursive, files)
+        else
+          raise Error.new("Path not found: '#{path}'")
+        end
+      end
+      files.uniq.sort
+    end
+
+    def self.inspect_paths(paths : Array(String)) : Report
+      file_paths = collect_files(paths)
+      entries = [] of Entry
+      total_disk = 0_i64
+      total_vram = VramEstimate.zero
+
+      file_paths.each do |path|
+        info = Luster.inspect_file(path)
+        vram = VramEstimate.from_dimensions(info.width, info.height, info.has_alpha, info.face_count)
+        entries << Entry.new(info, vram)
+        total_disk += info.file_size
+        total_vram = total_vram + vram
+      end
+
+      Report.new(entries, total_disk, total_vram)
+    end
+
+    private def self.scan_dir(dir : String, recursive : Bool, collected : Array(String)) : Nil
+      Dir.children(dir).sort.each do |entry|
+        full = File.join(dir, entry)
+        if File.directory?(full)
+          scan_dir(full, true, collected) if recursive
+        elsif File.file?(full) && Format.from_extension?(full)
+          collected << full
+        end
+      end
+    end
+  end
+end

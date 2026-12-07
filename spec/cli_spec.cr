@@ -1,0 +1,149 @@
+require "./spec_helper"
+require "json"
+
+private def run_bin(bin_path : String, args : Array(String)) : {Int32, String, String}
+  stdout = IO::Memory.new
+  stderr = IO::Memory.new
+  status = Process.run(bin_path, args: args, output: stdout, error: stderr)
+  {status.exit_code, stdout.to_s, stderr.to_s}
+end
+
+describe "luster CLI integration" do
+  bin_path = File.expand_path("../bin/luster", __DIR__)
+
+  before_all do
+    unless File::Info.executable?(bin_path)
+      status = Process.run("shards", args: ["build", "--no-debug"])
+      raise "Failed to build bin/luster" unless status.success?
+    end
+  end
+
+  it "runs inspect --json and check with deterministic exit codes (0, 1, 2)" do
+    SpecFixtures.with_temp_dir do |dir|
+      tex_path = File.join(dir, "albedo.png")
+      Luster.write(tex_path, Luster::Image.solid(16, 16, 0.5_f32, 0.5_f32, 0.5_f32))
+
+      code, out_s, _ = run_bin(bin_path, ["inspect", tex_path, "--json"])
+      code.should eq(0)
+      parsed = JSON.parse(out_s)
+      parsed["files"].as_a.size.should eq(1)
+      parsed["files"][0]["width"].as_i.should eq(16)
+      parsed["files"][0]["vram"]["bc7_bytes"].as_i64.should be > 0_i64
+
+      # Check passing
+      ok_code, _, _ = run_bin(bin_path, ["check", tex_path, "--max-size", "32", "--pot"])
+      ok_code.should eq(0)
+
+      # Check budget violation -> exit code 2
+      fail_code, fail_out, _ = run_bin(bin_path, ["check", tex_path, "--max-size", "8", "--json"])
+      fail_code.should eq(2)
+      JSON.parse(fail_out)["passed"].as_bool.should be_false
+
+      # Check bad usage -> exit code 1
+      err_code, _, _ = run_bin(bin_path, ["check"])
+      err_code.should eq(1)
+    end
+  end
+
+  it "executes pack, normal, resize, bleed, and cook subcommands end-to-end" do
+    SpecFixtures.with_temp_dir do |dir|
+      raw_dir = File.join(dir, "raw")
+      out_dir = File.join(dir, "godot", "assets")
+      godot_root = File.join(dir, "godot")
+      Dir.mkdir_p(raw_dir)
+      Dir.mkdir_p(out_dir)
+
+      ao_path = File.join(raw_dir, "crate_ao.png")
+      gloss_path = File.join(raw_dir, "crate_gloss.png")
+      metal_path = File.join(raw_dir, "crate_metal.png")
+      albedo_path = File.join(raw_dir, "crate_albedo.png")
+      height_path = File.join(raw_dir, "crate_height.png")
+
+      Luster.write(ao_path, Luster::Image.solid(16, 16, 0.8_f32, 0.8_f32, 0.8_f32, 1.0_f32, Luster::ColorSpace::Linear))
+      Luster.write(gloss_path, Luster::Image.solid(16, 16, 0.6_f32, 0.6_f32, 0.6_f32, 1.0_f32, Luster::ColorSpace::Linear))
+      Luster.write(metal_path, Luster::Image.solid(16, 16, 0.1_f32, 0.1_f32, 0.1_f32, 1.0_f32, Luster::ColorSpace::Linear))
+      Luster.write(albedo_path, SpecFixtures.alpha_cutout(16, 16))
+      Luster.write(height_path, SpecFixtures.height_ramp(16, 16))
+
+      orm_out = File.join(dir, "packed_orm.png")
+      code, _, _ = run_bin(bin_path, ["pack", "--orm", "--ao", ao_path, "--gloss", gloss_path, "--metal", metal_path, "-o", orm_out])
+      code.should eq(0)
+      File.file?(orm_out).should be_true
+
+      nrm_out = File.join(dir, "normal.png")
+      code, _, _ = run_bin(bin_path, ["normal", height_path, "--from-height", "--strength", "2.0", "--filter", "scharr", "-o", nrm_out])
+      code.should eq(0)
+      File.file?(nrm_out).should be_true
+
+      resized_out = File.join(dir, "resized.png")
+      code, _, _ = run_bin(bin_path, ["resize", albedo_path, "--max-size", "8", "--bleed", "-o", resized_out])
+      code.should eq(0)
+      Luster.inspect_file(resized_out).width.should eq(8)
+
+      bled_out = File.join(dir, "bled.png")
+      code, _, _ = run_bin(bin_path, ["bleed", albedo_path, "--radius", "2", "-o", bled_out])
+      code.should eq(0)
+      File.file?(bled_out).should be_true
+
+      code, _, _ = run_bin(bin_path, ["cook", raw_dir, "-o", out_dir, "--target", "godot4", "--res-root", godot_root, "--max-size", "8"])
+      code.should eq(0)
+      File.file?(File.join(out_dir, "crate_albedo.png")).should be_true
+      File.file?(File.join(out_dir, "crate_orm.png")).should be_true
+      File.file?(File.join(out_dir, "crate_normal.png")).should be_true
+      File.file?(File.join(out_dir, "crate.tres")).should be_true
+    end
+  end
+
+  it "executes mips, sky/cube, and inspect --json on HDR, KTX2, and DDS end-to-end" do
+    SpecFixtures.with_temp_dir do |dir|
+      hdr_path = File.join(dir, "nebula.hdr")
+      hdr_img = Luster::Image.solid(32, 16, 6.0_f32, 2.0_f32, 0.5_f32, 1.0_f32, Luster::ColorSpace::HDR)
+      Luster.write(hdr_path, hdr_img)
+
+      # mips -> KTX2 with zlib supercompression
+      ktx_mips_path = File.join(dir, "nebula_mips.ktx2")
+      code, _, _ = run_bin(bin_path, ["mips", hdr_path, "-o", ktx_mips_path, "--supercompression", "zlib"])
+      code.should eq(0)
+      File.file?(ktx_mips_path).should be_true
+
+      # mips -> horizontal preview strip
+      strip_path = File.join(dir, "nebula_strip.png")
+      code, _, _ = run_bin(bin_path, ["mips", hdr_path, "--strip", "-o", strip_path])
+      code.should eq(0)
+      Luster.inspect_file(strip_path).width.should eq(32 + 16 + 8 + 4 + 2 + 1)
+
+      # sky -> 6-face mipmapped KTX2 cubemap
+      sky_ktx_path = File.join(dir, "nebula_sky.ktx2")
+      code, _, _ = run_bin(bin_path, ["sky", hdr_path, "--to", "cubemap", "--face-size", "8", "--mips", "--pixel-format", "rgba16f", "--supercompression", "zlib", "-o", sky_ktx_path])
+      code.should eq(0)
+      File.file?(sky_ktx_path).should be_true
+
+      # inspect --json on cubemap reports 6 faces, 4 mips, and 6x VRAM
+      code, out_s, _ = run_bin(bin_path, ["inspect", sky_ktx_path, "--json"])
+      code.should eq(0)
+      parsed = JSON.parse(out_s)
+      entry = parsed["files"][0]
+      entry["format"].as_s.should eq("ktx2")
+      entry["face_count"].as_i.should eq(6)
+      entry["mip_levels"].as_i.should eq(4)
+      entry["supercompression"].as_s.should eq("zlib")
+
+      # cube alias -> equirectangular PNG with exposure & ACES tonemap
+      preview_path = File.join(dir, "nebula_preview.png")
+      code, _, _ = run_bin(bin_path, ["cube", sky_ktx_path, "--to", "equirect", "--exposure", "-1.0", "--tonemap", "aces", "-o", preview_path])
+      code.should eq(0)
+      prev_info = Luster.inspect_file(preview_path)
+      prev_info.width.should eq(32)
+      prev_info.height.should eq(16)
+
+      # sky -> DDS cubemap
+      sky_dds_path = File.join(dir, "nebula_sky.dds")
+      code, _, _ = run_bin(bin_path, ["sky", hdr_path, "--to", "cubemap", "--face-size", "8", "--mips", "-o", sky_dds_path])
+      code.should eq(0)
+      dds_info = Luster.inspect_file(sky_dds_path)
+      dds_info.format.should eq("dds")
+      dds_info.face_count.should eq(6)
+      dds_info.mip_levels.should eq(4)
+    end
+  end
+end
