@@ -16,80 +16,57 @@ module Luster
           when "b"    then B
           when "a"    then A
           when "luma" then Luma
-          else             nil
           end
         end
       end
 
       struct ChannelSource
-        getter constant : Float32?
-        getter image : Image?
         getter selector : ChannelSelector
-        getter invert : Bool
+        getter? invert : Bool
 
-        def initialize(@constant : Float32?, @image : Image?, @selector : ChannelSelector = ChannelSelector::Luma, @invert : Bool = false)
+        def initialize(@source : Float32 | Image, @selector : ChannelSelector = ChannelSelector::Luma, @invert : Bool = false)
+        end
+
+        def constant : Float32?
+          @source.as?(Float32)
+        end
+
+        def image : Image?
+          @source.as?(Image)
         end
 
         def self.constant(value : Float32, invert : Bool = false) : ChannelSource
           clamped = value.clamp(0.0_f32, 1.0_f32)
-          new(invert ? (1.0_f32 - clamped) : clamped, nil, ChannelSelector::Luma, false)
+          new(invert ? (1.0_f32 - clamped) : clamped, ChannelSelector::Luma, false)
         end
 
         def self.from_image(image : Image, selector : ChannelSelector = ChannelSelector::Luma, invert : Bool = false) : ChannelSource
-          new(nil, image, selector, invert)
-        end
-
-        # Parses a CLI channel spec such as `"1.0"`, `"ao.png"`, `"mask.png:r"`, or `"rough.png:luma"`.
-        def self.parse_spec(spec : String, color_space : ColorSpace = ColorSpace::Linear, invert : Bool = false) : ChannelSource
-          trimmed = spec.strip
-          if val = trimmed.to_f32?
-            raise ValidationError.new("Channel constant '#{spec}' must be in [0.0, 1.0]") if val < 0.0_f32 || val > 1.0_f32
-            return constant(val, invert)
-          end
-
-          path = trimmed
-          selector = ChannelSelector::Luma
-          if colon_idx = trimmed.rindex(':')
-            suffix = trimmed[(colon_idx + 1)..]
-            if parsed_sel = ChannelSelector.parse?(suffix)
-              path = trimmed[0...colon_idx]
-              selector = parsed_sel
-            end
-          end
-
-          img = Luster.read(path, color_space: color_space)
-          from_image(img, selector, invert)
+          new(image, selector, invert)
         end
 
         def with_image(new_image : Image) : ChannelSource
-          ChannelSource.new(nil, new_image, @selector, @invert)
-        end
-
-        def with_invert(flag : Bool) : ChannelSource
-          if c = @constant
-            ChannelSource.new(flag ? (1.0_f32 - c) : c, nil, @selector, false)
-          else
-            ChannelSource.new(nil, @image, @selector, flag)
-          end
+          ChannelSource.new(new_image, @selector, @invert)
         end
 
         def sample(pixel_index : Int32) : Float32
-          if c = @constant
-            return c
+          case src = @source
+          when Float32
+            src
+          when Image
+            pix = src.pixels
+            idx = pixel_index * 4
+            raw = case @selector
+                  in ChannelSelector::R    then pix[idx]
+                  in ChannelSelector::G    then pix[idx + 1]
+                  in ChannelSelector::B    then pix[idx + 2]
+                  in ChannelSelector::A    then pix[idx + 3]
+                  in ChannelSelector::Luma then ColorSpace.luma(pix[idx], pix[idx + 1], pix[idx + 2])
+                  end
+            v = raw.clamp(0.0_f32, 1.0_f32)
+            @invert ? (1.0_f32 - v) : v
+          else
+            0.0_f32
           end
-          img = @image.not_nil!
-          pix = img.pixels
-          idx = pixel_index * 4
-          raw = case @selector
-                when .r?    then pix[idx]
-                when .g?    then pix[idx + 1]
-                when .b?    then pix[idx + 2]
-                when .a?    then pix[idx + 3]
-                when .luma? then 0.2126_f32 * pix[idx] + 0.7152_f32 * pix[idx + 1] + 0.0722_f32 * pix[idx + 2]
-                else             pix[idx]
-                end
-          v = raw.clamp(0.0_f32, 1.0_f32)
-          @invert ? (1.0_f32 - v) : v
         end
       end
 
@@ -209,14 +186,14 @@ module Luster
         first = images[0]
         mismatched = images.any? { |img| img.width != first.width || img.height != first.height }
         if mismatched && strict
-          dims = images.map { |img| "#{img.width}x#{img.height}" }.uniq.join(", ")
+          dims = images.map { |img| "#{img.width}x#{img.height}" }.uniq!.join(", ")
           raise DimensionMismatchError.new("Mismatched input channel dimensions (#{dims})")
         end
 
         ref_w = images.max_of(&.width)
         ref_h = images.max_of(&.height)
         if mismatched && warnings
-          dims = images.map { |img| "#{img.width}x#{img.height}" }.uniq.join(", ")
+          dims = images.map { |img| "#{img.width}x#{img.height}" }.uniq!.join(", ")
           warnings << "Mismatched channel dimensions (#{dims}); reconciling to target size"
         end
 

@@ -8,24 +8,24 @@ describe "Pure-Crystal KTX2 and DDS GPU containers" do
         hdr_img.set_pixel(x, y, 12.5_f32, 0.5_f32, 2.25_f32, 1.0_f32)
       end
     end
-    hdr_mips = Luster::Transforms::Mips.generate(hdr_img).map { |m| [m] }
+    hdr_mips = Luster::Transforms::Mips.generate(hdr_img).map { |mip| [mip] }
 
     [
       {Luster::GPUPixelFormat::RGBA16F, Luster::Codec::KTX2::Supercompression::None},
       {Luster::GPUPixelFormat::RGBA16F, Luster::Codec::KTX2::Supercompression::Zlib},
       {Luster::GPUPixelFormat::RGBA32F, Luster::Codec::KTX2::Supercompression::Zlib},
-    ].each do |gpu_fmt, sc|
+    ].each do |gpu_fmt, supercomp|
       io = IO::Memory.new
-      Luster::Codec::KTX2.encode(hdr_mips, io, pixel_format: gpu_fmt, supercompression: sc)
+      Luster::Codec::KTX2.encode(hdr_mips, io, pixel_format: gpu_fmt, supercompression: supercomp)
       bytes = io.to_slice
 
       info = Luster.inspect(bytes)
-      info.format.should eq("ktx2")
+      info.format.should eq(Luster::Format::KTX2)
       info.width.should eq(8)
       info.height.should eq(8)
       info.mip_levels.should eq(4)
       info.face_count.should eq(1)
-      info.supercompression.should eq(sc.label)
+      info.supercompression.should eq(supercomp.label)
 
       decoded = Luster::Codec::KTX2.decode(bytes)
       decoded.level_count.should eq(4)
@@ -50,8 +50,8 @@ describe "Pure-Crystal KTX2 and DDS GPU containers" do
   end
 
   it "round-trips 6-face mipmapped cubemaps in KTX2 and DDS" do
-    faces = Array(Luster::Image).new(6) do |f|
-      Luster::Image.solid(8, 8, (f + 1).to_f32 * 2.0_f32, 0.5_f32, 1.0_f32, 1.0_f32, Luster::ColorSpace::HDR)
+    faces = Array(Luster::Image).new(6) do |face_idx|
+      Luster::Image.solid(8, 8, (face_idx + 1).to_f32 * 2.0_f32, 0.5_f32, 1.0_f32, 1.0_f32, Luster::ColorSpace::HDR)
     end
     cmap = Luster::Cubemap.new(faces)
     mip_cube = Luster::Transforms::Mips.generate_cubemap(cmap)
@@ -65,9 +65,9 @@ describe "Pure-Crystal KTX2 and DDS GPU containers" do
     ktx_info.mip_levels.should eq(4)
 
     ktx_decoded = Luster::Codec::KTX2.decode(ktx_bytes)
-    6.times do |f|
-      ktx_decoded.mip_levels[0][f].pixel(2, 2)[0].should be_close((f + 1).to_f32 * 2.0_f32, 0.02_f32)
-      ktx_decoded.mip_levels[2][f].width.should eq(2)
+    6.times do |face_idx|
+      ktx_decoded.mip_levels[0][face_idx].pixel(2, 2)[0].should be_close((face_idx + 1).to_f32 * 2.0_f32, 0.02_f32)
+      ktx_decoded.mip_levels[2][face_idx].width.should eq(2)
     end
 
     # DDS cubemap
@@ -75,16 +75,26 @@ describe "Pure-Crystal KTX2 and DDS GPU containers" do
     Luster::Codec::DDS.encode(mip_cube, dds_io, pixel_format: Luster::GPUPixelFormat::RGBA16F)
     dds_bytes = dds_io.to_slice
     dds_info = Luster.inspect(dds_bytes)
-    dds_info.format.should eq("dds")
+    dds_info.format.should eq(Luster::Format::DDS)
     dds_info.face_count.should eq(6)
     dds_info.mip_levels.should eq(4)
     dds_info.gpu_format.should eq("R16G16B16A16_FLOAT")
 
     dds_decoded = Luster::Codec::DDS.decode(dds_bytes)
-    6.times do |f|
-      dds_decoded.mip_levels[0][f].pixel(2, 2)[0].should be_close((f + 1).to_f32 * 2.0_f32, 0.02_f32)
-      dds_decoded.mip_levels[3][f].width.should eq(1)
+    6.times do |face_idx|
+      dds_decoded.mip_levels[0][face_idx].pixel(2, 2)[0].should be_close((face_idx + 1).to_f32 * 2.0_f32, 0.02_f32)
+      dds_decoded.mip_levels[3][face_idx].width.should eq(1)
     end
+
+    # Single-level Cubemap convenience overloads and GPUPixelFormat#label
+    Luster::GPUPixelFormat::RGBA16F.label.should eq("RGBA16F")
+    cube_ktx = IO::Memory.new
+    Luster::Codec::KTX2.encode(cmap, cube_ktx)
+    Luster::Codec::KTX2.inspect(cube_ktx.to_slice).face_count.should eq(6)
+
+    cube_dds = IO::Memory.new
+    Luster::Codec::DDS.encode(cmap, cube_dds)
+    Luster::Codec::DDS.inspect(cube_dds.to_slice).face_count.should eq(6)
   end
 
   it "inspects compressed BC7 KTX2 headers cleanly without decoding pixels" do
@@ -99,7 +109,7 @@ describe "Pure-Crystal KTX2 and DDS GPU containers" do
     IO::ByteFormat::LittleEndian.encode(11_u32, buf[40, 4]) # levelCount
 
     info = Luster.inspect(buf, filename: "hull.ktx2")
-    info.format.should eq("ktx2")
+    info.format.should eq(Luster::Format::KTX2)
     info.width.should eq(1024)
     info.height.should eq(1024)
     info.mip_levels.should eq(11)
@@ -108,5 +118,43 @@ describe "Pure-Crystal KTX2 and DDS GPU containers" do
     expect_raises(Luster::FormatError) do
       Luster::Codec::KTX2.decode(buf)
     end
+  end
+
+  it "treats DDS without DDSD_MIPMAPCOUNT flag as 1 mip level and rejects oversized headers with FormatError" do
+    dds_hdr = Bytes.new(148, 0_u8)
+    Luster::Codec::DDS::MAGIC.copy_to(dds_hdr)
+    IO::ByteFormat::LittleEndian.encode(124_u32, dds_hdr[4, 4])
+    # Flags omit DDSD_MIPMAPCOUNT even though mipMapCount field is 5
+    flags = Luster::Codec::DDS::DDSD_CAPS | Luster::Codec::DDS::DDSD_HEIGHT | Luster::Codec::DDS::DDSD_WIDTH | Luster::Codec::DDS::DDSD_PIXELFORMAT
+    IO::ByteFormat::LittleEndian.encode(flags, dds_hdr[8, 4])
+    IO::ByteFormat::LittleEndian.encode(16_u32, dds_hdr[12, 4])
+    IO::ByteFormat::LittleEndian.encode(16_u32, dds_hdr[16, 4])
+    IO::ByteFormat::LittleEndian.encode(5_u32, dds_hdr[28, 4])
+    IO::ByteFormat::LittleEndian.encode(32_u32, dds_hdr[76, 4])
+    IO::ByteFormat::LittleEndian.encode(Luster::Codec::DDS::DDPF_FOURCC, dds_hdr[80, 4])
+    "DX10".to_slice.copy_to(dds_hdr[84, 4])
+    IO::ByteFormat::LittleEndian.encode(28_u32, dds_hdr[128, 4])
+
+    dds_info = Luster::Codec::DDS.inspect(dds_hdr)
+    dds_info.level_count.should eq(1)
+
+    # Oversized KTX2 width > Int32::MAX raises FormatError (not OverflowError)
+    ktx_bad = Bytes.new(80, 0_u8)
+    Luster::Codec::KTX2::MAGIC.copy_to(ktx_bad)
+    IO::ByteFormat::LittleEndian.encode(37_u32, ktx_bad[12, 4])
+    IO::ByteFormat::LittleEndian.encode(0x9000_0000_u32, ktx_bad[20, 4])
+    expect_raises(Luster::FormatError) { Luster::Codec::KTX2.inspect(ktx_bad) }
+
+    # Oversized DDS dimensions > Int32::MAX raise FormatError
+    IO::ByteFormat::LittleEndian.encode(0x9000_0000_u32, dds_hdr[16, 4])
+    expect_raises(Luster::FormatError) { Luster::Codec::DDS.inspect(dds_hdr) }
+
+    # Oversized TGA buffer requirement raises FormatError
+    tga_bad = Bytes.new(18, 0_u8)
+    tga_bad[2] = 2_u8
+    IO::ByteFormat::LittleEndian.encode(65000_u16, tga_bad[12, 2])
+    IO::ByteFormat::LittleEndian.encode(65000_u16, tga_bad[14, 2])
+    tga_bad[16] = 32_u8
+    expect_raises(Luster::FormatError) { Luster::Codec::TGA.decode(tga_bad) }
   end
 end

@@ -4,9 +4,49 @@ module Luster
   module CLI
     module Commands
       module Sky
+        enum TargetMode
+          Cubemap
+          Equirect
+          Cross
+          VCross
+          Strip
+
+          def self.parse(str : String) : TargetMode
+            case str.strip.downcase
+            when "cubemap"         then Cubemap
+            when "equirect"        then Equirect
+            when "cross", "hcross" then Cross
+            when "vcross"          then VCross
+            when "strip"           then Strip
+            else
+              raise ValidationError.new("Unsupported --to target '#{str}' (expected cubemap, equirect, cross, vcross, or strip)")
+            end
+          end
+
+          def label : String
+            case self
+            in Cubemap  then "cubemap"
+            in Equirect then "equirect"
+            in Cross    then "cross"
+            in VCross   then "vcross"
+            in Strip    then "strip"
+            end
+          end
+
+          def to_cross_layout : Transforms::Sky::CrossLayout
+            case self
+            when Cross  then Transforms::Sky::CrossLayout::Horizontal
+            when VCross then Transforms::Sky::CrossLayout::Vertical
+            when Strip  then Transforms::Sky::CrossLayout::Strip
+            else
+              raise ValidationError.new("Target mode '#{label}' is not a cross/strip layout")
+            end
+          end
+        end
+
         def self.run(args : Array(String), stdout : IO, stderr : IO) : Int32
           output_path : String? = nil
-          to_mode : String? = nil
+          to_mode : TargetMode? = nil
           face_size : Int32? = nil
           width : Int32? = nil
           height : Int32? = nil
@@ -21,23 +61,23 @@ module Luster
           show_help = false
           positionals = [] of String
 
-          parser = OptionParser.new do |p|
-            p.banner = "Usage: luster sky <input> -o <out> [options]"
-            p.on("-o PATH", "--output PATH", "Output file or directory") { |v| output_path = v }
-            p.on("--to TARGET", "Target layout: cubemap, equirect, cross, vcross, strip") { |v| to_mode = v.strip.downcase }
-            p.on("--face-size PX", "Cubemap face edge size in pixels") { |v| face_size = v.to_i32 }
-            p.on("--width PX", "Equirectangular output width") { |v| width = v.to_i32 }
-            p.on("--height PX", "Equirectangular output height") { |v| height = v.to_i32 }
-            p.on("--exposure STOPS", "Adjust HDR exposure in EV stops (e.g. +1.5, -1.0)") { |v| exposure = v.to_f32 }
-            p.on("--tonemap MODE", "Tone mapping: none (default), aces, reinhard") { |v| tonemap = Transforms::Sky::ToneMap.parse(v) }
-            p.on("--mips", "Generate full mipmap chain (for .ktx2 / .dds cubemap output)") { gen_mips = true }
-            p.on("--pixel-format FMT", "GPU container pixel format: rgba8, rgba8_srgb, rgba16f, rgba32f") { |v| pixel_format = GPUPixelFormat.parse(v) }
-            p.on("--supercompression MODE", "KTX2 supercompression: none (default) or zlib") { |v| supercompression = Codec::KTX2::Supercompression.parse(v) }
-            p.on("--format FMT", "Output format: hdr, png, webp, jpg, tga, ktx2, dds") { |v| explicit_format = Format.parse(v) }
-            p.on("--color-space CS", "Override input color space: srgb, linear, hdr") { |v| color_space = ColorSpace.parse(v) }
-            p.on("--quality Q", "JPEG quality 1-100 (default 90)") { |v| quality = v.to_i32 }
-            p.on("-h", "--help", "Show help") { show_help = true }
-            p.unknown_args do |remaining|
+          parser = OptionParser.new do |opt_parser|
+            opt_parser.banner = "Usage: luster sky <input> -o <out> [options]"
+            opt_parser.on("-o PATH", "--output PATH", "Output file or directory") { |v| output_path = v }
+            opt_parser.on("--to TARGET", "Target layout: cubemap, equirect, cross, vcross, strip") { |v| to_mode = TargetMode.parse(v) }
+            opt_parser.on("--face-size PX", "Cubemap face edge size in pixels") { |v| face_size = v.to_i32 }
+            opt_parser.on("--width PX", "Equirectangular output width") { |v| width = v.to_i32 }
+            opt_parser.on("--height PX", "Equirectangular output height") { |v| height = v.to_i32 }
+            opt_parser.on("--exposure STOPS", "Adjust HDR exposure in EV stops (e.g. +1.5, -1.0)") { |v| exposure = v.to_f32 }
+            opt_parser.on("--tonemap MODE", "Tone mapping: none (default), aces, reinhard") { |v| tonemap = Transforms::Sky::ToneMap.parse(v) }
+            opt_parser.on("--mips", "Generate full mipmap chain (for .ktx2 / .dds cubemap output)") { gen_mips = true }
+            opt_parser.on("--pixel-format FMT", "GPU container pixel format: rgba8, rgba8_srgb, rgba16f, rgba32f") { |v| pixel_format = GPUPixelFormat.parse(v) }
+            opt_parser.on("--supercompression MODE", "KTX2 supercompression: none (default) or zlib") { |v| supercompression = Codec::KTX2::Supercompression.parse(v) }
+            opt_parser.on("--format FMT", "Output format: hdr, png, webp, jpg, tga, ktx2, dds") { |v| explicit_format = Format.parse(v) }
+            opt_parser.on("--color-space CS", "Override input color space: srgb, linear, hdr") { |v| color_space = ColorSpace.parse(v) }
+            opt_parser.on("--quality Q", "JPEG quality 1-100 (default 90)") { |v| quality = v.to_i32 }
+            opt_parser.on("-h", "--help", "Show help") { show_help = true }
+            opt_parser.unknown_args do |remaining|
               positionals.concat(remaining)
             end
           end
@@ -62,17 +102,14 @@ module Luster
           end
 
           in_path = positionals[0]
-          cs_override = color_space
-          cubemap, equirect_img, default_stem = load_sky_input(in_path, cs_override)
-
+          input_data, default_stem = load_sky_input(in_path, color_space)
           explicit_to = to_mode
-          target_mode = explicit_to.nil? ? (cubemap ? "equirect" : "cubemap") : explicit_to
+          target_mode = explicit_to.nil? ? (input_data.is_a?(Luster::Cubemap) ? TargetMode::Equirect : TargetMode::Cubemap) : explicit_to
           resolved_format = explicit_format
           resolved_exposure = exposure
 
-          # Ensure we have the intermediate representation needed by target_mode
-          if target_mode == "equirect"
-            cmap = cubemap || raise Error.new("Input '#{in_path}' is not a cubemap; cannot convert to equirectangular")
+          if target_mode.equirect?
+            cmap = input_data.as?(Luster::Cubemap) || raise Error.new("Input '#{in_path}' is not a cubemap; cannot convert to equirectangular")
             out_img = Transforms::Sky.cubemap_to_equirect(cmap, width: width, height: height)
             out_img = apply_color_adjustments(out_img, resolved_exposure, tonemap)
             fmt = resolved_format || Format.from_extension?(out_target) || default_format_for(out_img)
@@ -81,41 +118,36 @@ module Luster
             return 0
           end
 
-          cmap = cubemap || begin
-            eq = equirect_img.not_nil!
-            Transforms::Sky.equirect_to_cubemap(eq, face_size: face_size)
-          end
+          cmap = case input_data
+                 in Luster::Cubemap
+                   input_data
+                 in Image
+                   Transforms::Sky.equirect_to_cubemap(input_data, face_size: face_size)
+                 end
 
-          # Apply optional face resize when converting cubemap -> cubemap/cross
           if fs = face_size
             if cmap.face_size != fs
-              resized_faces = cmap.faces.map { |f| Transforms::Resize.call(f, width: fs, height: fs) }
-              cmap = Cubemap.new(resized_faces)
+              resized_faces = cmap.faces.map { |face| Transforms::Resize.call(face, width: fs, height: fs) }
+              cmap = Luster::Cubemap.new(resized_faces)
             end
           end
 
-          adjusted_faces = cmap.faces.map { |f| apply_color_adjustments(f, resolved_exposure, tonemap) }
-          cmap = Cubemap.new(adjusted_faces)
+          adjusted_faces = cmap.faces.map { |face| apply_color_adjustments(face, resolved_exposure, tonemap) }
+          cmap = Luster::Cubemap.new(adjusted_faces)
 
           case target_mode
-          when "cubemap"
+          in .cubemap?
             out_fmt = resolved_format || Format.from_extension?(out_target)
-            if out_fmt == Format::KTX2
-              dir = File.dirname(out_target)
-              Dir.mkdir_p(dir) unless dir.empty? || dir == "."
+            if out_fmt && out_fmt.gpu_container?
               levels = gen_mips ? Transforms::Mips.generate_cubemap(cmap) : [cmap.faces]
-              File.open(out_target, "wb") do |file|
-                Codec::KTX2.encode(levels, file, pixel_format: pixel_format, supercompression: supercompression)
-              end
-              stdout.puts "Wrote cubemap #{out_target} (#{cmap.face_size}x#{cmap.face_size} x6, #{levels.size} mip(s), ktx2)"
-            elsif out_fmt == Format::DDS
-              dir = File.dirname(out_target)
-              Dir.mkdir_p(dir) unless dir.empty? || dir == "."
-              levels = gen_mips ? Transforms::Mips.generate_cubemap(cmap) : [cmap.faces]
-              File.open(out_target, "wb") do |file|
-                Codec::DDS.encode(levels, file, pixel_format: pixel_format)
-              end
-              stdout.puts "Wrote cubemap #{out_target} (#{cmap.face_size}x#{cmap.face_size} x6, #{levels.size} mip(s), dds)"
+              Luster.write_gpu_container(
+                out_target,
+                levels,
+                format: out_fmt,
+                pixel_format: pixel_format,
+                supercompression: supercompression
+              )
+              stdout.puts "Wrote cubemap #{out_target} (#{cmap.face_size}x#{cmap.face_size} x6, #{levels.size} mip(s), #{out_fmt.label})"
             else
               fmt = out_fmt || default_format_for(cmap[0])
               out_dir, stem = if File.extname(out_target).empty?
@@ -123,60 +155,63 @@ module Luster
                               else
                                 {File.dirname(out_target), File.basename(out_target, File.extname(out_target))}
                               end
-              Dir.mkdir_p(out_dir) unless out_dir.empty? || out_dir == "."
-              Cubemap::FACE_NAMES.each_with_index do |face_name, idx|
+              Luster.mkdir_p(out_dir)
+              Luster::Cubemap::FACE_NAMES.each_with_index do |face_name, idx|
                 face_path = File.join(out_dir, "#{stem}_#{face_name}#{fmt.extension}")
                 Luster.write(face_path, cmap[idx], format: fmt, quality: quality)
               end
               stdout.puts "Wrote 6 cubemap faces to #{out_dir}/#{stem}_px..nz#{fmt.extension} (#{cmap.face_size}x#{cmap.face_size})"
             end
-          when "cross", "hcross", "vcross", "strip"
-            layout = Transforms::Sky::CrossLayout.parse(target_mode)
+          in .cross?, .v_cross?, .strip?
+            layout = target_mode.to_cross_layout
             out_img = Transforms::Sky.cubemap_to_cross(cmap, layout: layout)
             fmt = resolved_format || Format.from_extension?(out_target) || default_format_for(out_img)
             write_single_sky_output(out_img, out_target, fmt, pixel_format, supercompression, false, quality)
-            stdout.puts "Wrote #{target_mode} #{out_target} (#{out_img.width}x#{out_img.height}, #{fmt.label})"
-          else
-            raise ValidationError.new("Unsupported --to target '#{target_mode}' (expected cubemap, equirect, cross, vcross, or strip)")
+            stdout.puts "Wrote #{target_mode.label} #{out_target} (#{out_img.width}x#{out_img.height}, #{fmt.label})"
+          in .equirect?
+            # Handled above
           end
 
           0
         end
 
-        private def self.load_sky_input(path : String, cs_override : ColorSpace?) : {Cubemap?, Image?, String}
+        private def self.load_sky_input(path : String, cs_override : ColorSpace?) : {Luster::Cubemap | Image, String}
           if Dir.exists?(path)
             faces = load_cubemap_directory(path, cs_override)
-            return {Cubemap.new(faces), nil, File.basename(File.expand_path(path))}
+            return {Luster::Cubemap.new(faces), File.basename(File.expand_path(path))}
           end
 
           raise Error.new("Input '#{path}' not found") unless File.file?(path)
           stem = File.basename(path, File.extname(path))
-          bytes = File.read(path).to_slice
+          bytes = begin
+            File.read(path).to_slice
+          rescue ex : File::Error
+            raise Error.new("Cannot read '#{path}': #{ex.message}")
+          end
           fmt = Format.detect(bytes, path)
 
           if fmt.ktx2?
             container = Codec::KTX2.decode(bytes, cs_override)
             if container.face_count == 6
-              return {Cubemap.new(container.mip_levels[0]), nil, stem}
+              return {Luster::Cubemap.new(container.mip_levels[0]), stem}
             end
-            return {nil, container.mip_levels[0][0], stem}
+            return {container.mip_levels[0][0], stem}
           end
 
           if fmt.dds?
             container = Codec::DDS.decode(bytes, cs_override)
             if container.face_count == 6
-              return {Cubemap.new(container.mip_levels[0]), nil, stem}
+              return {Luster::Cubemap.new(container.mip_levels[0]), stem}
             end
-            return {nil, container.mip_levels[0][0], stem}
+            return {container.mip_levels[0][0], stem}
           end
 
           img = Codec.decode(bytes, cs_override, fmt, path)
-          # Auto-detect cross or strip cubemap layouts by aspect ratio
-          if (img.width * 3 == img.height * 4) || (img.width * 4 == img.height * 3) || (img.width == img.height * 6)
-            return {Transforms::Sky.cross_to_cubemap(img), nil, stem}
+          if layout = Transforms::Sky.detect_cross_layout?(img.width, img.height)
+            return {Transforms::Sky.cross_to_cubemap(img, layout: layout), stem}
           end
 
-          {nil, img, stem}
+          {img, stem}
         end
 
         private def self.load_cubemap_directory(dir : String, cs_override : ColorSpace?) : Array(Image)
@@ -187,20 +222,20 @@ module Luster
             full = File.join(dir, entry)
             next unless File.file?(full) && Format.from_extension?(full)
             base = File.basename(entry, File.extname(entry)).downcase
-            Cubemap::FACE_NAMES.each_with_index do |face_name, idx|
+            Luster::Cubemap::FACE_NAMES.each_with_index do |face_name, idx|
               if base == face_name || base.ends_with?("_#{face_name}") || base.ends_with?("-#{face_name}")
                 found[idx] ||= full
               end
             end
           end
 
-          Cubemap::FACE_NAMES.each_with_index do |face_name, idx|
-            unless found[idx]
-              raise Error.new("Directory '#{dir}' missing cubemap face '*_#{face_name}.*'")
-            end
+          face_paths = [] of String
+          Luster::Cubemap::FACE_NAMES.each_with_index do |face_name, idx|
+            face_path = found[idx] || raise Error.new("Directory '#{dir}' missing cubemap face '*_#{face_name}.*'")
+            face_paths << face_path
           end
 
-          found.map { |p| Luster.read(p.not_nil!, color_space: cs_override) }
+          face_paths.map { |face_path| Luster.read(face_path, color_space: cs_override) }
         end
 
         private def self.apply_color_adjustments(img : Image, exposure : Float32?, tonemap : Transforms::Sky::ToneMap) : Image
@@ -227,20 +262,15 @@ module Luster
           gen_mips : Bool,
           quality : Int32,
         ) : Nil
-          dir = File.dirname(out_target)
-          Dir.mkdir_p(dir) unless dir.empty? || dir == "."
-
-          case fmt
-          when .ktx2?
-            levels = gen_mips ? Transforms::Mips.generate(img).map { |l| [l] } : [[img]]
-            File.open(out_target, "wb") do |file|
-              Codec::KTX2.encode(levels, file, pixel_format: pixel_format, supercompression: supercompression)
-            end
-          when .dds?
-            levels = gen_mips ? Transforms::Mips.generate(img).map { |l| [l] } : [[img]]
-            File.open(out_target, "wb") do |file|
-              Codec::DDS.encode(levels, file, pixel_format: pixel_format)
-            end
+          if fmt.gpu_container?
+            levels = gen_mips ? Transforms::Mips.generate(img).map { |lvl| [lvl] } : [[img]]
+            Luster.write_gpu_container(
+              out_target,
+              levels,
+              format: fmt,
+              pixel_format: pixel_format,
+              supercompression: supercompression
+            )
           else
             Luster.write(out_target, img, format: fmt, quality: quality)
           end

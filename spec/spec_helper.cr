@@ -5,7 +5,7 @@ require "../src/luster/cli"
 
 module SpecFixtures
   # Creates a temporary directory for the duration of the block and cleans it up afterwards.
-  def self.with_temp_dir(&block : String ->) : Nil
+  def self.with_temp_dir(& : String ->) : Nil
     dir = File.tempname("luster_spec_")
     Dir.mkdir_p(dir)
     begin

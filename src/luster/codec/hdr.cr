@@ -11,8 +11,8 @@ module Luster
         getter width : Int32
         getter height : Int32
         getter exposure : Float64
-        getter flip_x : Bool
-        getter flip_y : Bool
+        getter? flip_x : Bool
+        getter? flip_y : Bool
         getter data_offset : Int32
 
         def initialize(
@@ -94,17 +94,19 @@ module Luster
         h = info.height
         pos = info.data_offset
 
-        pixels = Slice(Float32).new(w * h * 4, 0.0_f32)
-        scanline = Bytes.new(w * 4)
+        total_floats = Binary.checked_byte_size(w, h, 4)
+        scanline_bytes = Binary.checked_byte_size(w, 1, 4)
+        pixels = Slice(Float32).new(total_floats, 0.0_f32)
+        scanline = Bytes.new(scanline_bytes)
         inv_exposure = (info.exposure > 0.0 && info.exposure != 1.0) ? (1.0 / info.exposure) : 1.0
 
-        h.times do |sy|
+        h.times do |src_y|
           pos = read_scanline(bytes, pos, w, scanline)
-          dst_y = info.flip_y ? (h - 1 - sy) : sy
+          dst_y = info.flip_y? ? (h - 1 - src_y) : src_y
 
-          w.times do |sx|
-            dst_x = info.flip_x ? (w - 1 - sx) : sx
-            s_idx = sx * 4
+          w.times do |src_x|
+            dst_x = info.flip_x? ? (w - 1 - src_x) : src_x
+            s_idx = src_x * 4
             d_idx = (dst_y * w + dst_x) * 4
 
             r_b = scanline[s_idx]

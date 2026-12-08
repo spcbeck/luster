@@ -15,7 +15,7 @@ module Luster
         getter height : Int32
         getter channels : Int32
         getter bit_depth : Int32
-        getter has_alpha : Bool
+        getter? has_alpha : Bool
         getter image_type : UInt8
         getter id_length : UInt8
         getter color_map_type : UInt8
@@ -139,16 +139,17 @@ module Luster
         raise FormatError.new("Truncated TGA header/metadata") if offset > bytes.size
 
         bpp_bytes = info.pixel_depth.to_i32 // 8
+        expected = Binary.checked_byte_size(info.width, info.height, bpp_bytes)
+        total_floats = Binary.checked_byte_size(info.width, info.height, 4)
         total_pixels = info.width * info.height
         raw = if info.rle?
                 decode_rle(bytes[offset..], total_pixels, bpp_bytes)
               else
-                expected = total_pixels * bpp_bytes
                 raise FormatError.new("Truncated TGA pixel data (expected #{expected} bytes, got #{bytes.size - offset})") if bytes.size - offset < expected
                 bytes[offset, expected]
               end
 
-        pixels = Slice(Float32).new(total_pixels * 4, 0.0_f32)
+        pixels = Slice(Float32).new(total_floats, 0.0_f32)
         srgb = color_space.srgb?
         top_to_bottom = info.top_to_bottom?
 
@@ -217,10 +218,10 @@ module Luster
             b_f = ColorSpace.linear_to_srgb(b_f)
           end
 
-          raw[dst_idx] = (b_f * 255.0_f32).round.clamp(0.0_f32, 255.0_f32).to_u8
-          raw[dst_idx + 1] = (g_f * 255.0_f32).round.clamp(0.0_f32, 255.0_f32).to_u8
-          raw[dst_idx + 2] = (r_f * 255.0_f32).round.clamp(0.0_f32, 255.0_f32).to_u8
-          raw[dst_idx + 3] = (a_f * 255.0_f32).round.clamp(0.0_f32, 255.0_f32).to_u8 if has_alpha
+          raw[dst_idx] = Binary.float_to_u8(b_f)
+          raw[dst_idx + 1] = Binary.float_to_u8(g_f)
+          raw[dst_idx + 2] = Binary.float_to_u8(r_f)
+          raw[dst_idx + 3] = Binary.float_to_u8(a_f) if has_alpha
         end
 
         if rle

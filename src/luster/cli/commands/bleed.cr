@@ -13,15 +13,15 @@ module Luster
           show_help = false
           positionals = [] of String
 
-          parser = OptionParser.new do |p|
-            p.banner = "Usage: luster bleed <input> -o <out> [options]"
-            p.on("-o FILE", "--output FILE", "Output image path") { |v| output_path = v }
-            p.on("--radius PX", "Dilation radius in pixels (default 8)") { |v| radius = v.to_i32 }
-            p.on("--color-space CS", "Input/output color space: srgb (default) or linear") { |v| color_space = ColorSpace.parse(v) }
-            p.on("--format FMT", "Output format: png (default), webp, jpg, tga") { |v| explicit_format = Format.parse(v) }
-            p.on("--quality Q", "JPEG quality 1-100 (default 90)") { |v| quality = v.to_i32 }
-            p.on("-h", "--help", "Show help") { show_help = true }
-            p.unknown_args do |remaining|
+          parser = OptionParser.new do |opt_parser|
+            opt_parser.banner = "Usage: luster bleed <input> -o <out> [options]"
+            opt_parser.on("-o FILE", "--output FILE", "Output image path") { |v| output_path = v }
+            opt_parser.on("--radius PX", "Dilation radius in pixels (default 8)") { |v| radius = v.to_i32 }
+            opt_parser.on("--color-space CS", "Input/output color space: srgb (default) or linear") { |v| color_space = ColorSpace.parse(v) }
+            opt_parser.on("--format FMT", "Output format: png (default), webp, jpg, tga, hdr, ktx2, dds") { |v| explicit_format = Format.parse(v) }
+            opt_parser.on("--quality Q", "JPEG quality 1-100 (default 90)") { |v| quality = v.to_i32 }
+            opt_parser.on("-h", "--help", "Show help") { show_help = true }
+            opt_parser.unknown_args do |remaining|
               positionals.concat(remaining)
             end
           end

@@ -29,23 +29,23 @@ module Luster
           strict = false
           show_help = false
 
-          parser = OptionParser.new do |p|
-            p.banner = "Usage: luster pack -o <out> [options]"
-            p.on("-o FILE", "--output FILE", "Output image path") { |v| output_path = v }
-            p.on("--r SRC", "Red channel source (file[:r|g|b|a|luma] or float)") { |v| r_spec = v }
-            p.on("--g SRC", "Green channel source (file[:r|g|b|a|luma] or float)") { |v| g_spec = v }
-            p.on("--b SRC", "Blue channel source (file[:r|g|b|a|luma] or float)") { |v| b_spec = v }
-            p.on("--a SRC", "Alpha channel source (file[:r|g|b|a|luma] or float)") { |v| a_spec = v }
-            p.on("--invert-r", "Invert red channel (1 - x)") { invert_r = true }
-            p.on("--invert-g", "Invert green channel (1 - x)") { invert_g = true }
-            p.on("--invert-b", "Invert blue channel (1 - x)") { invert_b = true }
-            p.on("--invert-a", "Invert alpha channel (1 - x)") { invert_a = true }
-            p.on("--orm", "Pack ORM texture (R=AO, G=Roughness, B=Metallic)") { orm_mode = true }
-            p.on("--ao FILE", "Ambient Occlusion map (ORM mode)") { |v| ao_path = v }
-            p.on("--rough FILE", "Roughness map (ORM mode)") { |v| rough_path = v }
-            p.on("--gloss FILE", "Glossiness map, auto-inverted into Roughness (ORM mode)") { |v| gloss_path = v }
-            p.on("--metal FILE", "Metallic map (ORM mode)") { |v| metal_path = v }
-            p.on("--size SPEC", "Target size: WxH or max square/edge size") do |v|
+          parser = OptionParser.new do |opt_parser|
+            opt_parser.banner = "Usage: luster pack -o <out> [options]"
+            opt_parser.on("-o FILE", "--output FILE", "Output image path") { |v| output_path = v }
+            opt_parser.on("--r SRC", "Red channel source (file[:r|g|b|a|luma] or float)") { |v| r_spec = v }
+            opt_parser.on("--g SRC", "Green channel source (file[:r|g|b|a|luma] or float)") { |v| g_spec = v }
+            opt_parser.on("--b SRC", "Blue channel source (file[:r|g|b|a|luma] or float)") { |v| b_spec = v }
+            opt_parser.on("--a SRC", "Alpha channel source (file[:r|g|b|a|luma] or float)") { |v| a_spec = v }
+            opt_parser.on("--invert-r", "Invert red channel (1 - x)") { invert_r = true }
+            opt_parser.on("--invert-g", "Invert green channel (1 - x)") { invert_g = true }
+            opt_parser.on("--invert-b", "Invert blue channel (1 - x)") { invert_b = true }
+            opt_parser.on("--invert-a", "Invert alpha channel (1 - x)") { invert_a = true }
+            opt_parser.on("--orm", "Pack ORM texture (R=AO, G=Roughness, B=Metallic)") { orm_mode = true }
+            opt_parser.on("--ao FILE", "Ambient Occlusion map (ORM mode)") { |v| ao_path = v }
+            opt_parser.on("--rough FILE", "Roughness map (ORM mode)") { |v| rough_path = v }
+            opt_parser.on("--gloss FILE", "Glossiness map, auto-inverted into Roughness (ORM mode)") { |v| gloss_path = v }
+            opt_parser.on("--metal FILE", "Metallic map (ORM mode)") { |v| metal_path = v }
+            opt_parser.on("--size SPEC", "Target size: WxH or max square/edge size") do |v|
               if v.downcase.includes?('x')
                 parts = v.downcase.split('x', 2)
                 width = parts[0].to_i32
@@ -54,10 +54,10 @@ module Luster
                 max_size = v.to_i32
               end
             end
-            p.on("--format FMT", "Output format: png (default), webp, jpg, tga") { |v| explicit_format = Format.parse(v) }
-            p.on("--quality Q", "JPEG quality 1-100 (default 90)") { |v| quality = v.to_i32 }
-            p.on("--strict", "Error on mismatched input dimensions instead of resampling") { strict = true }
-            p.on("-h", "--help", "Show help") { show_help = true }
+            opt_parser.on("--format FMT", "Output format: png (default), webp, jpg, tga, hdr, ktx2, dds") { |v| explicit_format = Format.parse(v) }
+            opt_parser.on("--quality Q", "JPEG quality 1-100 (default 90)") { |v| quality = v.to_i32 }
+            opt_parser.on("--strict", "Error on mismatched input dimensions instead of resampling") { strict = true }
+            opt_parser.on("-h", "--help", "Show help") { show_help = true }
           end
 
           parser.parse(args)
@@ -95,10 +95,10 @@ module Luster
                        stderr.puts "Error: specify --orm or at least one channel source (--r/--g/--b/--a)"
                        return 1
                      end
-                     r_src = r_spec ? Transforms::Pack::ChannelSource.parse_spec(r_spec.not_nil!, ColorSpace::Linear, invert_r) : Transforms::Pack::ChannelSource.constant(0.0_f32, invert_r)
-                     g_src = g_spec ? Transforms::Pack::ChannelSource.parse_spec(g_spec.not_nil!, ColorSpace::Linear, invert_g) : Transforms::Pack::ChannelSource.constant(0.0_f32, invert_g)
-                     b_src = b_spec ? Transforms::Pack::ChannelSource.parse_spec(b_spec.not_nil!, ColorSpace::Linear, invert_b) : Transforms::Pack::ChannelSource.constant(0.0_f32, invert_b)
-                     a_src = a_spec ? Transforms::Pack::ChannelSource.parse_spec(a_spec.not_nil!, ColorSpace::Linear, invert_a) : Transforms::Pack::ChannelSource.constant(1.0_f32, invert_a)
+                     r_src = resolve_channel_source(r_spec, 0.0_f32, invert_r)
+                     g_src = resolve_channel_source(g_spec, 0.0_f32, invert_g)
+                     b_src = resolve_channel_source(b_spec, 0.0_f32, invert_b)
+                     a_src = resolve_channel_source(a_spec, 1.0_f32, invert_a)
                      Transforms::Pack.call(
                        r: r_src,
                        g: g_src,
@@ -117,6 +117,43 @@ module Luster
           Luster.write(out_file, result, format: fmt, quality: quality)
           stdout.puts "Wrote #{out_file} (#{result.width}x#{result.height}, #{fmt.label})"
           0
+        end
+
+        private def self.resolve_channel_source(
+          spec : String?,
+          default_constant : Float32,
+          invert : Bool,
+        ) : Transforms::Pack::ChannelSource
+          if s = spec
+            parse_channel_spec(s, ColorSpace::Linear, invert)
+          else
+            Transforms::Pack::ChannelSource.constant(default_constant, invert)
+          end
+        end
+
+        private def self.parse_channel_spec(
+          spec : String,
+          color_space : ColorSpace = ColorSpace::Linear,
+          invert : Bool = false,
+        ) : Transforms::Pack::ChannelSource
+          trimmed = spec.strip
+          if val = trimmed.to_f32?
+            raise ValidationError.new("Channel constant '#{spec}' must be in [0.0, 1.0]") if val < 0.0_f32 || val > 1.0_f32
+            return Transforms::Pack::ChannelSource.constant(val, invert)
+          end
+
+          path = trimmed
+          selector = Transforms::Pack::ChannelSelector::Luma
+          if colon_idx = trimmed.rindex(':')
+            suffix = trimmed[(colon_idx + 1)..]
+            if parsed_sel = Transforms::Pack::ChannelSelector.parse?(suffix)
+              path = trimmed[0...colon_idx]
+              selector = parsed_sel
+            end
+          end
+
+          img = Luster.read(path, color_space: color_space)
+          Transforms::Pack::ChannelSource.from_image(img, selector, invert)
         end
       end
     end

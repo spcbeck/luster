@@ -31,7 +31,7 @@ module Luster
           when BasisLZ then "basis_lz"
           when Zstd    then "zstd"
           when Zlib    then "zlib"
-          else              "unknown"
+          else              "scheme_#{value}"
           end
         end
       end
@@ -57,11 +57,9 @@ module Luster
         getter type_size : UInt32
         getter supercompression_raw : UInt32
         getter supercompression_name : String
-        getter has_alpha : Bool
+        getter? has_alpha : Bool
         getter channels : Int32
         getter bit_depth : Int32
-        getter dfd_offset : UInt32
-        getter dfd_length : UInt32
         getter kvd_offset : UInt32
         getter kvd_length : UInt32
 
@@ -80,8 +78,6 @@ module Luster
           @has_alpha : Bool,
           @channels : Int32,
           @bit_depth : Int32,
-          @dfd_offset : UInt32,
-          @dfd_length : UInt32,
           @kvd_offset : UInt32,
           @kvd_length : UInt32,
         )
@@ -119,29 +115,29 @@ module Luster
         raise FormatError.new("Truncated KTX2 header (#{bytes.size} bytes)") if bytes.size < 80
         raise FormatError.new("Invalid KTX2 magic identifier") unless looks_like_ktx2?(bytes)
 
-        vk_format = read_u32(bytes, 12)
-        type_size = read_u32(bytes, 16)
-        width = read_u32(bytes, 20).to_i32
-        height = Math.max(1, read_u32(bytes, 24).to_i32)
-        depth = read_u32(bytes, 28).to_i32
-        layer_count = read_u32(bytes, 32).to_i32
-        face_count = Math.max(1, read_u32(bytes, 36).to_i32)
-        level_count = Math.max(1, read_u32(bytes, 40).to_i32)
-        supercomp_raw = read_u32(bytes, 44)
-        dfd_offset = read_u32(bytes, 48)
-        dfd_length = read_u32(bytes, 52)
-        kvd_offset = read_u32(bytes, 56)
-        kvd_length = read_u32(bytes, 60)
+        vk_format = Binary.read_u32(bytes, 12)
+        type_size = Binary.read_u32(bytes, 16)
+        width = Binary.checked_dimension(Binary.read_u32(bytes, 20), "KTX2 width")
+        raw_height = Binary.read_u32(bytes, 24)
+        raise FormatError.new("Invalid KTX2 height #{raw_height}") if raw_height > Int32::MAX.to_u32
+        height = Math.max(1, raw_height.to_i32)
+        raw_depth = Binary.read_u32(bytes, 28)
+        raise FormatError.new("Invalid KTX2 depth #{raw_depth}") if raw_depth > Int32::MAX.to_u32
+        depth = raw_depth.to_i32
+        raw_layers = Binary.read_u32(bytes, 32)
+        raise FormatError.new("Invalid KTX2 layerCount #{raw_layers}") if raw_layers > Int32::MAX.to_u32
+        layer_count = raw_layers.to_i32
+        raw_faces = Binary.read_u32(bytes, 36)
+        raise FormatError.new("Invalid KTX2 faceCount #{raw_faces}") if raw_faces > Int32::MAX.to_u32
+        face_count = Math.max(1, raw_faces.to_i32)
+        raw_levels = Binary.read_u32(bytes, 40)
+        raise FormatError.new("Invalid KTX2 levelCount #{raw_levels}") if raw_levels > Int32::MAX.to_u32
+        level_count = Math.max(1, raw_levels.to_i32)
+        supercomp_raw = Binary.read_u32(bytes, 44)
+        kvd_offset = Binary.read_u32(bytes, 56)
+        kvd_length = Binary.read_u32(bytes, 60)
 
-        raise FormatError.new("Invalid KTX2 width #{width}") if width <= 0
-
-        supercomp_name = case supercomp_raw
-                         when 0_u32 then "none"
-                         when 1_u32 then "basis_lz"
-                         when 2_u32 then "zstd"
-                         when 3_u32 then "zlib"
-                         else            "scheme_#{supercomp_raw}"
-                         end
+        supercomp_name = Supercompression.from_value?(supercomp_raw).try(&.label) || "scheme_#{supercomp_raw}"
 
         vk_name, channels, bit_depth, has_alpha = describe_vk_format(vk_format, type_size)
 
@@ -160,8 +156,6 @@ module Luster
           has_alpha: has_alpha,
           channels: channels,
           bit_depth: bit_depth,
-          dfd_offset: dfd_offset,
-          dfd_length: dfd_length,
           kvd_offset: kvd_offset,
           kvd_length: kvd_length
         )
@@ -175,26 +169,26 @@ module Luster
         pixel_format = GPUPixelFormat.from_vk_format?(info.vk_format) ||
                        raise FormatError.new("Unsupported KTX2 vkFormat #{info.vk_format_name} (#{info.vk_format}); only RGBA8/RGBA16F/RGBA32F are decodable in pure Crystal")
 
-        supercomp = case info.supercompression_raw
-                    when 0_u32 then Supercompression::None
-                    when 3_u32 then Supercompression::Zlib
-                    when 1_u32
-                      raise FormatError.new("KTX2 BasisLZ supercompression requires external BasisU decoder")
-                    when 2_u32
-                      raise FormatError.new("KTX2 Zstd supercompression is not supported by pure-Crystal stdlib (use zlib or none)")
-                    else
-                      raise FormatError.new("Unsupported KTX2 supercompression scheme #{info.supercompression_raw}")
-                    end
+        supercomp = Supercompression.from_value?(info.supercompression_raw) ||
+                    raise FormatError.new("Unsupported KTX2 supercompression scheme #{info.supercompression_raw}")
+        case supercomp
+        when .none?, .zlib?
+          # Supported in pure Crystal
+        when .basis_lz?
+          raise FormatError.new("KTX2 BasisLZ supercompression requires external BasisU decoder")
+        when .zstd?
+          raise FormatError.new("KTX2 Zstd supercompression is not supported by pure-Crystal stdlib (use zlib or none)")
+        end
 
-        level_index_end = 80 + info.level_count * 24
-        raise FormatError.new("Truncated KTX2 level index") if bytes.size < level_index_end
+        level_index_end = 80_i64 + info.level_count.to_i64 * 24_i64
+        raise FormatError.new("Truncated KTX2 level index") if bytes.size.to_i64 < level_index_end
 
         levels = Array(LevelIndexEntry).new(info.level_count) do |lvl|
           base = 80 + lvl * 24
           LevelIndexEntry.new(
-            read_u64(bytes, base),
-            read_u64(bytes, base + 8),
-            read_u64(bytes, base + 16)
+            Binary.read_u64(bytes, base),
+            Binary.read_u64(bytes, base + 8),
+            Binary.read_u64(bytes, base + 16)
           )
         end
 
@@ -204,9 +198,14 @@ module Luster
 
         mip_levels = Array(Array(Image)).new(info.level_count) do |lvl|
           entry = levels[lvl]
-          offset = entry.byte_offset.to_i64
-          length = entry.byte_length.to_i64
-          raise FormatError.new("KTX2 mip level #{lvl} out of bounds") if offset < 0 || length < 0 || offset + length > bytes.size
+          offset = entry.byte_offset
+          length = entry.byte_length
+          if offset > bytes.size.to_u64 || length > (bytes.size.to_u64 - offset) || length > Int32::MAX.to_u64
+            raise FormatError.new("KTX2 mip level #{lvl} out of bounds")
+          end
+          if entry.uncompressed_byte_length > Int32::MAX.to_u64
+            raise FormatError.new("KTX2 mip level #{lvl} uncompressed length exceeds Int32::MAX")
+          end
 
           raw_slice = bytes[offset.to_i32, length.to_i32]
           level_bytes = if supercomp.zlib?
@@ -217,8 +216,8 @@ module Luster
 
           mw = Math.max(1, info.width >> lvl)
           mh = Math.max(1, info.height >> lvl)
-          face_size = mw * mh * bpp
-          expected_total = face_size * info.face_count
+          face_size = Binary.checked_byte_size(mw, mh, bpp)
+          expected_total = Binary.checked_byte_size(mw, mh, bpp, info.face_count)
           raise FormatError.new("KTX2 mip level #{lvl} payload too small (expected #{expected_total} bytes, got #{level_bytes.size})") if level_bytes.size < expected_total
 
           Array(Image).new(info.face_count) do |face|
@@ -266,31 +265,13 @@ module Luster
         pixel_format : GPUPixelFormat? = nil,
         supercompression : Supercompression = Supercompression::None,
       ) : Nil
-        raise ValidationError.new("KTX2 requires at least 1 mip level") if mip_levels.empty?
         if supercompression.basis_lz? || supercompression.zstd?
           raise ValidationError.new("KTX2 encoding only supports 'none' or 'zlib' supercompression")
         end
 
-        level_count = mip_levels.size
-        face_count = mip_levels[0].size
-        raise ValidationError.new("KTX2 face count must be 1 (2D) or 6 (cubemap), got #{face_count}") unless face_count == 1 || face_count == 6
-
+        base_w, base_h, level_count, face_count = Binary.validate_mip_chain(mip_levels, "KTX2")
         base_img = mip_levels[0][0]
-        base_w = base_img.width
-        base_h = base_img.height
         fmt = pixel_format || GPUPixelFormat.for_color_space(base_img.color_space)
-
-        level_count.times do |lvl|
-          faces = mip_levels[lvl]
-          raise ValidationError.new("KTX2 mip level #{lvl} has #{faces.size} faces (expected #{face_count})") unless faces.size == face_count
-          ew = Math.max(1, base_w >> lvl)
-          eh = Math.max(1, base_h >> lvl)
-          faces.each_with_index do |img, f|
-            if img.width != ew || img.height != eh
-              raise ValidationError.new("KTX2 mip #{lvl} face #{f} dimensions #{img.width}x#{img.height} do not match expected #{ew}x#{eh}")
-            end
-          end
-        end
 
         dfd = build_dfd(fmt)
         kvd = build_kvd({
@@ -322,7 +303,7 @@ module Luster
           end
         end
 
-        entries = Array(LevelIndexEntry?).new(level_count, nil)
+        entries = Array(LevelIndexEntry).new(level_count, LevelIndexEntry.new(0_u64, 0_u64, 0_u64))
         cursor = data_start.to_i64
         # Smallest mip first: level_count - 1 down to 0
         (level_count - 1).downto(0) do |lvl|
@@ -338,28 +319,27 @@ module Luster
 
         # Write 80-byte header
         io.write(MAGIC)
-        write_u32(io, fmt.vk_format)
-        write_u32(io, fmt.type_size.to_u32)
-        write_u32(io, base_w.to_u32)
-        write_u32(io, base_h.to_u32)
-        write_u32(io, 0_u32) # pixelDepth
-        write_u32(io, 0_u32) # layerCount
-        write_u32(io, face_count.to_u32)
-        write_u32(io, level_count.to_u32)
-        write_u32(io, supercompression.value)
-        write_u32(io, dfd_offset.to_u32)
-        write_u32(io, dfd.size.to_u32)
-        write_u32(io, kvd_offset.to_u32)
-        write_u32(io, kvd.size.to_u32)
-        write_u64(io, 0_u64) # sgdByteOffset
-        write_u64(io, 0_u64) # sgdByteLength
+        Binary.write_u32(io, fmt.vk_format)
+        Binary.write_u32(io, fmt.type_size.to_u32)
+        Binary.write_u32(io, base_w.to_u32)
+        Binary.write_u32(io, base_h.to_u32)
+        Binary.write_u32(io, 0_u32) # pixelDepth
+        Binary.write_u32(io, 0_u32) # layerCount
+        Binary.write_u32(io, face_count.to_u32)
+        Binary.write_u32(io, level_count.to_u32)
+        Binary.write_u32(io, supercompression.value)
+        Binary.write_u32(io, dfd_offset.to_u32)
+        Binary.write_u32(io, dfd.size.to_u32)
+        Binary.write_u32(io, kvd_offset.to_u32)
+        Binary.write_u32(io, kvd.size.to_u32)
+        Binary.write_u64(io, 0_u64) # sgdByteOffset
+        Binary.write_u64(io, 0_u64) # sgdByteLength
 
         # Write Level Index (mip 0 .. levelCount - 1)
-        entries.each do |entry_opt|
-          entry = entry_opt.not_nil!
-          write_u64(io, entry.byte_offset)
-          write_u64(io, entry.byte_length)
-          write_u64(io, entry.uncompressed_byte_length)
+        entries.each do |entry|
+          Binary.write_u64(io, entry.byte_offset)
+          Binary.write_u64(io, entry.byte_length)
+          Binary.write_u64(io, entry.uncompressed_byte_length)
         end
 
         # Write DFD and KVD
@@ -369,7 +349,7 @@ module Luster
         # Write level payloads (smallest mip first) with exact alignment padding
         written_pos = kvd_offset.to_i64 + kvd.size.to_i64
         (level_count - 1).downto(0) do |lvl|
-          entry = entries[lvl].not_nil!
+          entry = entries[lvl]
           pad = entry.byte_offset.to_i64 - written_pos
           pad.times { io.write_byte(0_u8) } if pad > 0
           payload = stored_levels[lvl]
@@ -381,11 +361,11 @@ module Luster
       private def self.build_dfd(fmt : GPUPixelFormat) : Bytes
         # Khronos DFD v1.3 basic block: 4-byte totalSize + 24-byte header + 4 * 16-byte sample descriptors = 92 bytes
         buf = Bytes.new(92, 0_u8)
-        encode_u32(buf, 0, 92_u32)
-        encode_u16(buf, 4, 0_u16)   # vendorId
-        encode_u16(buf, 6, 0_u16)   # descriptorType
-        encode_u16(buf, 8, 2_u16)   # versionNumber
-        encode_u16(buf, 10, 88_u16) # descriptorBlockSize
+        Binary.encode_u32(buf, 0, 92_u32)
+        Binary.encode_u16(buf, 4, 0_u16)   # vendorId
+        Binary.encode_u16(buf, 6, 0_u16)   # descriptorType
+        Binary.encode_u16(buf, 8, 2_u16)   # versionNumber
+        Binary.encode_u16(buf, 10, 88_u16) # descriptorBlockSize
 
         buf[12] = 1_u8                                           # colorModel = RGBSDA
         buf[13] = 1_u8                                           # colorPrimaries = BT709 / sRGB
@@ -401,16 +381,16 @@ module Luster
         channel_ids.each_with_index do |cid, idx|
           s_off = 28 + idx * 16
           bit_offset = (idx * bpc).to_u16
-          encode_u16(buf, s_off, bit_offset)
+          Binary.encode_u16(buf, s_off, bit_offset)
           buf[s_off + 2] = (bpc - 1).to_u8
           # Bit 6 = signed (0x40), Bit 7 = float (0x80)
           buf[s_off + 3] = is_float ? (cid | 0xC0_u8) : cid
           if is_float
-            encode_u32(buf, s_off + 8, (-1.0_f32).unsafe_as(UInt32))
-            encode_u32(buf, s_off + 12, 1.0_f32.unsafe_as(UInt32))
+            Binary.encode_u32(buf, s_off + 8, (-1.0_f32).unsafe_as(UInt32))
+            Binary.encode_u32(buf, s_off + 12, 1.0_f32.unsafe_as(UInt32))
           else
-            encode_u32(buf, s_off + 8, 0_u32)
-            encode_u32(buf, s_off + 12, 255_u32)
+            Binary.encode_u32(buf, s_off + 8, 0_u32)
+            Binary.encode_u32(buf, s_off + 12, 255_u32)
           end
         end
 
@@ -419,10 +399,10 @@ module Luster
 
       private def self.build_kvd(entries : Hash(String, String)) : Bytes
         io = IO::Memory.new
-        entries.keys.sort.each do |key|
+        entries.keys.sort!.each do |key|
           val = entries[key]
           raw_len = key.bytesize + 1 + val.bytesize + 1
-          write_u32(io, raw_len.to_u32)
+          Binary.write_u32(io, raw_len.to_u32)
           io.write(key.to_slice)
           io.write_byte(0_u8)
           io.write(val.to_slice)
@@ -436,14 +416,14 @@ module Luster
       private def self.parse_kvd(bytes : Bytes, offset : UInt32, length : UInt32) : Hash(String, String)
         result = {} of String => String
         return result if length == 0_u32
+        return result if offset > bytes.size.to_u32 || length > (bytes.size.to_u32 - offset)
 
         start = offset.to_i32
         finish = start + length.to_i32
-        return result if start < 0 || finish > bytes.size
 
         pos = start
         while pos + 4 <= finish
-          kv_len = read_u32(bytes, pos).to_i32
+          kv_len = Binary.read_u32(bytes, pos).to_i32
           pos += 4
           break if kv_len <= 0 || pos + kv_len > finish
 
@@ -520,30 +500,6 @@ module Luster
       private def self.align_up(value : Int64, align : Int32) : Int64
         rem = value % align
         rem == 0 ? value : value + (align - rem)
-      end
-
-      private def self.read_u32(bytes : Bytes, offset : Int32) : UInt32
-        IO::ByteFormat::LittleEndian.decode(UInt32, bytes[offset, 4])
-      end
-
-      private def self.read_u64(bytes : Bytes, offset : Int32) : UInt64
-        IO::ByteFormat::LittleEndian.decode(UInt64, bytes[offset, 8])
-      end
-
-      private def self.write_u32(io : IO, val : UInt32) : Nil
-        io.write_bytes(val, IO::ByteFormat::LittleEndian)
-      end
-
-      private def self.write_u64(io : IO, val : UInt64) : Nil
-        io.write_bytes(val, IO::ByteFormat::LittleEndian)
-      end
-
-      private def self.encode_u16(buf : Bytes, offset : Int32, val : UInt16) : Nil
-        IO::ByteFormat::LittleEndian.encode(val, buf[offset, 2])
-      end
-
-      private def self.encode_u32(buf : Bytes, offset : Int32, val : UInt32) : Nil
-        IO::ByteFormat::LittleEndian.encode(val, buf[offset, 4])
       end
     end
   end

@@ -21,12 +21,19 @@ module Luster
 
     def label : String
       case self
-      when RGBA8 then "rgba8"
-      when BC7   then "bc7"
-      when ETC2  then "etc2"
-      when ASTC  then "astc"
-      else            "bc7"
+      in RGBA8 then "rgba8"
+      in BC7   then "bc7"
+      in ETC2  then "etc2"
+      in ASTC  then "astc"
       end
+    end
+
+    def to_json(json : JSON::Builder) : Nil
+      json.string(label)
+    end
+
+    def self.new(pull : JSON::PullParser) : self
+      parse(pull.read_string)
     end
   end
 
@@ -86,11 +93,10 @@ module Luster
 
     def bytes_for(format : VramFormat) : Int64
       case format
-      when .rgba8? then @rgba8_mipmapped_bytes
-      when .bc7?   then @bc7_bytes
-      when .etc2?  then @etc2_bytes
-      when .astc?  then @astc_4x4_bytes
-      else              @bc7_bytes
+      in VramFormat::RGBA8 then @rgba8_mipmapped_bytes
+      in VramFormat::BC7   then @bc7_bytes
+      in VramFormat::ETC2  then @etc2_bytes
+      in VramFormat::ASTC  then @astc_4x4_bytes
       end
     end
 
@@ -114,13 +120,13 @@ module Luster
       include JSON::Serializable
 
       getter path : String
-      getter format : String
+      getter format : Format
       getter width : Int32
       getter height : Int32
       getter channels : Int32
       getter bit_depth : Int32
-      getter has_alpha : Bool
-      getter power_of_two : Bool
+      getter? has_alpha : Bool
+      getter? power_of_two : Bool
       getter file_size : Int64
       getter mip_levels : Int32
       getter face_count : Int32
@@ -135,8 +141,8 @@ module Luster
         @height = info.height
         @channels = info.channels
         @bit_depth = info.bit_depth
-        @has_alpha = info.has_alpha
-        @power_of_two = info.power_of_two
+        @has_alpha = info.has_alpha?
+        @power_of_two = info.power_of_two?
         @file_size = info.file_size
         @mip_levels = info.mip_levels
         @face_count = info.face_count
@@ -167,7 +173,7 @@ module Luster
           raise Error.new("Path not found: '#{path}'")
         end
       end
-      files.uniq.sort
+      files.uniq!.sort!
     end
 
     def self.inspect_paths(paths : Array(String)) : Report
@@ -178,7 +184,7 @@ module Luster
 
       file_paths.each do |path|
         info = Luster.inspect_file(path)
-        vram = VramEstimate.from_dimensions(info.width, info.height, info.has_alpha, info.face_count)
+        vram = VramEstimate.from_dimensions(info.width, info.height, info.has_alpha?, info.face_count)
         entries << Entry.new(info, vram)
         total_disk += info.file_size
         total_vram = total_vram + vram
@@ -189,6 +195,7 @@ module Luster
 
     private def self.scan_dir(dir : String, recursive : Bool, collected : Array(String)) : Nil
       Dir.children(dir).sort.each do |entry|
+        next if entry.starts_with?('.')
         full = File.join(dir, entry)
         if File.directory?(full)
           scan_dir(full, true, collected) if recursive

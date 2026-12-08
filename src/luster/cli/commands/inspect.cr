@@ -9,11 +9,11 @@ module Luster
           show_help = false
           paths = [] of String
 
-          parser = OptionParser.new do |p|
-            p.banner = "Usage: luster inspect <file_or_dir>... [options]"
-            p.on("--json", "Output machine-readable JSON") { json_output = true }
-            p.on("-h", "--help", "Show help") { show_help = true }
-            p.unknown_args do |remaining|
+          parser = OptionParser.new do |opt_parser|
+            opt_parser.banner = "Usage: luster inspect <file_or_dir>... [options]"
+            opt_parser.on("--json", "Output machine-readable JSON") { json_output = true }
+            opt_parser.on("-h", "--help", "Show help") { show_help = true }
+            opt_parser.unknown_args do |remaining|
               paths.concat(remaining)
             end
           end
@@ -41,7 +41,7 @@ module Luster
           else
             headers = ["FILE", "FMT", "DIMENSIONS", "CH", "MIPS", "FACES", "POT", "DISK", "RGBA8 (MIP)", "BC7", "ETC2"]
             rows = report.files.map do |entry|
-              fmt_label = entry.gpu_format ? "#{entry.format.upcase}(#{entry.gpu_format})" : entry.format.upcase
+              fmt_label = entry.gpu_format ? "#{entry.format.label.upcase}(#{entry.gpu_format})" : entry.format.label.upcase
               [
                 entry.path,
                 fmt_label,
@@ -49,7 +49,7 @@ module Luster
                 entry.channels.to_s,
                 entry.mip_levels.to_s,
                 entry.face_count.to_s,
-                entry.power_of_two ? "yes" : "no",
+                entry.power_of_two? ? "yes" : "no",
                 Formatters.format_bytes(entry.file_size),
                 Formatters.format_bytes(entry.vram.rgba8_mipmapped_bytes),
                 Formatters.format_bytes(entry.vram.bc7_bytes),

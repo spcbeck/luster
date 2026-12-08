@@ -37,11 +37,11 @@ module Luster
         getter level_count : Int32
         getter dxgi_format : UInt32?
         getter format_name : String
-        getter has_alpha : Bool
+        getter? has_alpha : Bool
         getter channels : Int32
         getter bit_depth : Int32
         getter data_offset : Int32
-        getter legacy_bgra : Bool
+        getter? legacy_bgra : Bool
 
         def initialize(
           @width : Int32,
@@ -86,30 +86,31 @@ module Luster
         raise FormatError.new("Truncated DDS header (#{bytes.size} bytes)") if bytes.size < 128
         raise FormatError.new("Invalid DDS magic") unless looks_like_dds?(bytes)
 
-        dw_size = read_u32(bytes, 4)
+        dw_size = Binary.read_u32(bytes, 4)
         raise FormatError.new("Invalid DDS header size #{dw_size}") unless dw_size == 124_u32
 
-        flags = read_u32(bytes, 8)
-        height = read_u32(bytes, 12).to_i32
-        width = read_u32(bytes, 16).to_i32
-        mip_count_raw = read_u32(bytes, 28).to_i32
-        level_count = (flags & DDSD_MIPMAPCOUNT) != 0 && mip_count_raw > 0 ? mip_count_raw : Math.max(1, mip_count_raw)
+        flags = Binary.read_u32(bytes, 8)
+        height = Binary.checked_dimension(Binary.read_u32(bytes, 12), "DDS height")
+        width = Binary.checked_dimension(Binary.read_u32(bytes, 16), "DDS width")
+        mip_count_raw = Binary.read_u32(bytes, 28)
+        raise FormatError.new("Invalid DDS mipmap count #{mip_count_raw}") if mip_count_raw > Int32::MAX.to_u32
+        level_count = (flags & DDSD_MIPMAPCOUNT) != 0 ? Math.max(1, mip_count_raw.to_i32) : 1
 
-        pf_size = read_u32(bytes, 76)
+        pf_size = Binary.read_u32(bytes, 76)
         raise FormatError.new("Invalid DDS pixel format size #{pf_size}") unless pf_size == 32_u32
-        pf_flags = read_u32(bytes, 80)
+        pf_flags = Binary.read_u32(bytes, 80)
         fourcc = String.new(bytes[84, 4])
-        rgb_bit_count = read_u32(bytes, 88).to_i32
-        r_mask = read_u32(bytes, 92)
-        b_mask = read_u32(bytes, 100)
+        rgb_bit_count = Binary.read_u32(bytes, 88).to_i32
+        r_mask = Binary.read_u32(bytes, 92)
+        b_mask = Binary.read_u32(bytes, 100)
 
-        caps2 = read_u32(bytes, 112)
+        caps2 = Binary.read_u32(bytes, 112)
         is_cubemap = (caps2 & DDSCAPS2_CUBEMAP) != 0
 
         if (pf_flags & DDPF_FOURCC) != 0 && fourcc == "DX10"
           raise FormatError.new("Truncated DDS DX10 extended header") if bytes.size < 148
-          dxgi = read_u32(bytes, 128)
-          misc_flag = read_u32(bytes, 136)
+          dxgi = Binary.read_u32(bytes, 128)
+          misc_flag = Binary.read_u32(bytes, 136)
           is_cubemap ||= (misc_flag & D3D10_RESOURCE_MISC_TEXTURECUBE) != 0
           face_count = is_cubemap ? 6 : 1
           name, channels, bit_depth, has_alpha = describe_dxgi_format(dxgi)
@@ -194,13 +195,13 @@ module Luster
           info.level_count.times do |lvl|
             mw = Math.max(1, info.width >> lvl)
             mh = Math.max(1, info.height >> lvl)
-            size = mw * mh * bpp
-            raise FormatError.new("Truncated DDS payload at face #{face} mip #{lvl}") if pos + size > bytes.size
+            size = Binary.checked_byte_size(mw, mh, bpp)
+            raise FormatError.new("Truncated DDS payload at face #{face} mip #{lvl}") if size > bytes.size - pos
 
             slice = bytes[pos, size]
             pos += size
-            img = if info.legacy_bgra
-                    decode_bgra8(slice, mw, mh, cs)
+            img = if info.legacy_bgra?
+                    Binary.decode_bgra8(slice, mw, mh, cs)
                   else
                     pixel_format.raw_to_image(slice, mw, mh, cs)
                   end
@@ -235,27 +236,9 @@ module Luster
         io : IO,
         pixel_format : GPUPixelFormat? = nil,
       ) : Nil
-        raise ValidationError.new("DDS requires at least 1 mip level") if mip_levels.empty?
-        level_count = mip_levels.size
-        face_count = mip_levels[0].size
-        raise ValidationError.new("DDS face count must be 1 (2D) or 6 (cubemap), got #{face_count}") unless face_count == 1 || face_count == 6
-
+        base_w, base_h, level_count, face_count = Binary.validate_mip_chain(mip_levels, "DDS")
         base = mip_levels[0][0]
-        base_w = base.width
-        base_h = base.height
         fmt = pixel_format || GPUPixelFormat.for_color_space(base.color_space)
-
-        level_count.times do |lvl|
-          faces = mip_levels[lvl]
-          raise ValidationError.new("DDS mip level #{lvl} has #{faces.size} faces (expected #{face_count})") unless faces.size == face_count
-          ew = Math.max(1, base_w >> lvl)
-          eh = Math.max(1, base_h >> lvl)
-          faces.each_with_index do |img, f|
-            if img.width != ew || img.height != eh
-              raise ValidationError.new("DDS mip #{lvl} face #{f} dimensions #{img.width}x#{img.height} do not match expected #{ew}x#{eh}")
-            end
-          end
-        end
 
         io.write(MAGIC)
 
@@ -269,56 +252,38 @@ module Luster
         caps |= DDSCAPS_MIPMAP if level_count > 1
         caps2 = face_count == 6 ? (DDSCAPS2_CUBEMAP | DDSCAPS2_CUBEMAP_ALLFACES) : 0_u32
 
-        write_u32(io, 124_u32)
-        write_u32(io, flags)
-        write_u32(io, base_h.to_u32)
-        write_u32(io, base_w.to_u32)
-        write_u32(io, pitch)
-        write_u32(io, 1_u32) # dwDepth
-        write_u32(io, level_count.to_u32)
-        11.times { write_u32(io, 0_u32) }
+        Binary.write_u32(io, 124_u32)
+        Binary.write_u32(io, flags)
+        Binary.write_u32(io, base_h.to_u32)
+        Binary.write_u32(io, base_w.to_u32)
+        Binary.write_u32(io, pitch)
+        Binary.write_u32(io, 1_u32) # dwDepth
+        Binary.write_u32(io, level_count.to_u32)
+        11.times { Binary.write_u32(io, 0_u32) }
 
         # DDS_PIXELFORMAT (32 bytes) -> DX10
-        write_u32(io, 32_u32)
-        write_u32(io, DDPF_FOURCC)
+        Binary.write_u32(io, 32_u32)
+        Binary.write_u32(io, DDPF_FOURCC)
         io.write("DX10".to_slice)
-        5.times { write_u32(io, 0_u32) }
+        5.times { Binary.write_u32(io, 0_u32) }
 
-        write_u32(io, caps)
-        write_u32(io, caps2)
-        3.times { write_u32(io, 0_u32) }
+        Binary.write_u32(io, caps)
+        Binary.write_u32(io, caps2)
+        3.times { Binary.write_u32(io, 0_u32) }
 
         # DDS_HEADER_DXT10 (20 bytes)
-        write_u32(io, fmt.dxgi_format)
-        write_u32(io, D3D10_RESOURCE_DIMENSION_TEXTURE2D)
-        write_u32(io, face_count == 6 ? D3D10_RESOURCE_MISC_TEXTURECUBE : 0_u32)
-        write_u32(io, 1_u32) # arraySize
-        write_u32(io, 0_u32) # miscFlags2
+        Binary.write_u32(io, fmt.dxgi_format)
+        Binary.write_u32(io, D3D10_RESOURCE_DIMENSION_TEXTURE2D)
+        Binary.write_u32(io, face_count == 6 ? D3D10_RESOURCE_MISC_TEXTURECUBE : 0_u32)
+        Binary.write_u32(io, 1_u32) # arraySize
+        Binary.write_u32(io, 0_u32) # miscFlags2
 
         # Write face-major, mip-major payload
-        face_count.times do |face|
+        face_count.times do |face_idx|
           level_count.times do |lvl|
-            io.write(fmt.image_to_raw(mip_levels[lvl][face]))
+            io.write(fmt.image_to_raw(mip_levels[lvl][face_idx]))
           end
         end
-      end
-
-      private def self.decode_bgra8(raw : Bytes, width : Int32, height : Int32, cs : ColorSpace) : Image
-        total = width * height
-        pixels = Slice(Float32).new(total * 4, 0.0_f32)
-        srgb = cs.srgb?
-        total.times do |i|
-          idx = i * 4
-          b = raw[idx].to_f32 / 255.0_f32
-          g = raw[idx + 1].to_f32 / 255.0_f32
-          r = raw[idx + 2].to_f32 / 255.0_f32
-          a = raw[idx + 3].to_f32 / 255.0_f32
-          pixels[idx] = srgb ? ColorSpace.srgb_to_linear(r) : r
-          pixels[idx + 1] = srgb ? ColorSpace.srgb_to_linear(g) : g
-          pixels[idx + 2] = srgb ? ColorSpace.srgb_to_linear(b) : b
-          pixels[idx + 3] = a
-        end
-        Image.new(width, height, cs, pixels)
       end
 
       private def self.describe_dxgi_format(dxgi : UInt32) : {String, Int32, Int32, Bool}
@@ -338,14 +303,6 @@ module Luster
         when 99_u32 then {"BC7_UNORM_SRGB", 4, 8, true}
         else             {"DXGI_FORMAT_#{dxgi}", 4, 8, true}
         end
-      end
-
-      private def self.read_u32(bytes : Bytes, offset : Int32) : UInt32
-        IO::ByteFormat::LittleEndian.decode(UInt32, bytes[offset, 4])
-      end
-
-      private def self.write_u32(io : IO, val : UInt32) : Nil
-        io.write_bytes(val, IO::ByteFormat::LittleEndian)
       end
     end
   end

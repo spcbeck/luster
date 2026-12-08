@@ -27,7 +27,7 @@ describe Luster::Codec::HDR do
     # RLE round-trip
     rle_bytes = Luster.encode(img, format: Luster::Format::HDR)
     info = Luster.inspect(rle_bytes)
-    info.format.should eq("hdr")
+    info.format.should eq(Luster::Format::HDR)
     info.width.should eq(16)
     info.height.should eq(4)
     info.bit_depth.should eq(32)

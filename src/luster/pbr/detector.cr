@@ -28,17 +28,17 @@ module Luster
 
       def label : String
         case self
-        when Albedo     then "albedo"
-        when NormalGL   then "normal_gl"
-        when NormalDX   then "normal_dx"
-        when AO         then "ao"
-        when Roughness  then "roughness"
-        when Glossiness then "glossiness"
-        when Metallic   then "metallic"
-        when Emissive   then "emissive"
-        when Height     then "height"
-        when ORM        then "orm"
-        else                 "unknown"
+        in Albedo     then "albedo"
+        in NormalGL   then "normal_gl"
+        in NormalDX   then "normal_dx"
+        in AO         then "ao"
+        in Roughness  then "roughness"
+        in Glossiness then "glossiness"
+        in Metallic   then "metallic"
+        in Emissive   then "emissive"
+        in Height     then "height"
+        in ORM        then "orm"
+        in Unknown    then "unknown"
         end
       end
     end
@@ -125,10 +125,10 @@ module Luster
       def self.discover_sets(dir : String, recursive : Bool = false) : Array(Set)
         raise Error.new("Directory '#{dir}' does not exist") unless Dir.exists?(dir)
 
-        groups = Hash(String, Hash(Slot, String)).new { |h, k| h[k] = {} of Slot => String }
+        groups = Hash(String, Hash(Slot, String)).new { |hash, key| hash[key] = {} of Slot => String }
         scan_sets(dir, "", recursive, groups)
 
-        groups.keys.sort.map do |name|
+        groups.keys.sort!.map do |name|
           Set.new(name: name, slots: groups[name])
         end
       end

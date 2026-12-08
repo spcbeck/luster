@@ -18,23 +18,23 @@ module Luster
 
     struct CookOptions
       property output_dir : String
-      property target : String?
+      property target : Target?
       property res_root : String?
       property max_size : Int32?
       property format : Format
       property quality : Int32
       property filter : Transforms::Resize::Filter
       property normal_convention : NormalConvention
-      property bleed : Bool
+      property? bleed : Bool
       property bleed_radius : Int32
-      property emit_material : Bool
-      property strict : Bool
-      property force : Bool
+      property? emit_material : Bool
+      property? strict : Bool
+      property? force : Bool
       property jobs : Int32
 
       def initialize(
         @output_dir : String = ".",
-        @target : String? = nil,
+        @target : Target? = nil,
         @res_root : String? = nil,
         @max_size : Int32? = nil,
         @format : Format = Format::PNG,
@@ -52,7 +52,7 @@ module Luster
 
       def options_signature : String
         String.build do |io|
-          io << "target=" << (@target || "")
+          io << "target=" << (@target.try(&.label) || "")
           io << "|res_root=" << (@res_root || "")
           io << "|max_size=" << (@max_size || "")
           io << "|format=" << @format.label
@@ -92,7 +92,7 @@ module Luster
       getter name : String
       getter outputs : Array(String)
       getter warnings : Array(String)
-      getter skipped : Bool
+      getter? skipped : Bool
 
       def initialize(@name : String, @outputs : Array(String), @warnings : Array(String) = [] of String, @skipped : Bool = false)
       end
@@ -119,7 +119,7 @@ module Luster
             img,
             max_size: options.max_size,
             filter: options.filter,
-            bleed: options.bleed,
+            bleed: options.bleed?,
             bleed_radius: options.bleed_radius
           )
           out_path = File.join(options.output_dir, "#{set.name}_albedo#{ext}")
@@ -130,11 +130,12 @@ module Luster
 
         if set.has_orm_inputs?
           orm_img = if existing_orm = set[Slot::ORM]
-                      unless set[Slot::AO] || set[Slot::Roughness] || set[Slot::Glossiness] || set[Slot::Metallic]
+                      if set[Slot::AO] || set[Slot::Roughness] || set[Slot::Glossiness] || set[Slot::Metallic]
+                        warnings << "Set '#{set.name}' has both an ORM map and individual AO/Roughness/Metallic maps; repacking from individual maps"
+                        pack_orm_from_set(set, options, warnings)
+                      else
                         raw_orm = Luster.read(existing_orm, color_space: ColorSpace::Linear)
                         Transforms::Resize.call(raw_orm, max_size: options.max_size, filter: options.filter)
-                      else
-                        pack_orm_from_set(set, options, warnings)
                       end
                     else
                       pack_orm_from_set(set, options, warnings)
@@ -161,7 +162,7 @@ module Luster
           outputs << out_path
         end
 
-        if options.target == "godot4" && options.emit_material
+        if options.target.try(&.godot4?) && options.emit_material?
           if res_root = options.res_root
             tres_path = File.join(options.output_dir, "#{set.name}.tres")
             Godot::MaterialEmitter.write(
@@ -182,13 +183,13 @@ module Luster
       end
 
       private def self.pack_orm_from_set(set : Set, options : CookOptions, warnings : Array(String)) : Image
-        ao = set[Slot::AO].try { |p| Luster.read(p, color_space: ColorSpace::Linear) }
-        rough = set[Slot::Roughness].try { |p| Luster.read(p, color_space: ColorSpace::Linear) }
-        gloss = rough ? nil : set[Slot::Glossiness].try { |p| Luster.read(p, color_space: ColorSpace::Linear) }
+        ao = set[Slot::AO].try { |path| Luster.read(path, color_space: ColorSpace::Linear) }
+        rough = set[Slot::Roughness].try { |path| Luster.read(path, color_space: ColorSpace::Linear) }
+        gloss = rough ? nil : set[Slot::Glossiness].try { |path| Luster.read(path, color_space: ColorSpace::Linear) }
         if rough && set[Slot::Glossiness]
           warnings << "Set '#{set.name}' has both roughness and glossiness maps; using roughness"
         end
-        metal = set[Slot::Metallic].try { |p| Luster.read(p, color_space: ColorSpace::Linear) }
+        metal = set[Slot::Metallic].try { |path| Luster.read(path, color_space: ColorSpace::Linear) }
 
         Transforms::Pack.orm(
           ao: ao,
@@ -196,7 +197,7 @@ module Luster
           glossiness: gloss,
           metallic: metal,
           max_size: options.max_size,
-          strict: options.strict,
+          strict: options.strict?,
           warnings: warnings
         )
       end

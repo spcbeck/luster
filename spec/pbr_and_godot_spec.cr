@@ -71,18 +71,18 @@ describe "PBR detection, Godot 4 emitters, import auditor, and manifest cooking"
       Luster.write(nrm_path, nrm_img)
 
       File.write("#{nrm_path}.import", <<-INI)
-      [remap]
-      importer="texture"
+        [remap]
+        importer="texture"
 
-      [params]
-      compress/mode=0
-      compress/normal_map=0
-      mipmaps/generate=false
-      process/normal_map_invert_y=true
-      INI
+        [params]
+        compress/mode=0
+        compress/normal_map=0
+        mipmaps/generate=false
+        process/normal_map_invert_y=true
+        INI
 
-      report = Luster::Checker.run([dir], Luster::Checker::Config.new(target: "godot4"))
-      report.passed.should be_false
+      report = Luster::Checker.run([dir], Luster::Checker::Config.new(target: Luster::Target::Godot4))
+      report.passed?.should be_false
       rules = report.issues.map(&.rule)
       rules.should contain("godot4.normal_invert_y")
       rules.should contain("godot4.normal_map_disabled")
@@ -107,23 +107,23 @@ describe "PBR detection, Godot 4 emitters, import auditor, and manifest cooking"
 
       manifest_path = File.join(dir, "luster.yml")
       File.write(manifest_path, <<-YAML)
-      version: 1
-      target: godot4
-      res_root: space_game
-      defaults:
-        max_size: 8
-        format: png
-        emit_material: true
-      sets:
-        - name: ship_hull
-          source: raw/hull
-          output: space_game/assets/textures/hull
-      YAML
+        version: 1
+        target: godot4
+        res_root: space_game
+        defaults:
+          max_size: 8
+          format: png
+          emit_material: true
+        sets:
+          - name: ship_hull
+            source: raw/hull
+            output: space_game/assets/textures/hull
+        YAML
 
       manifest = Luster::PBR::Manifest.load(manifest_path)
       first_results = manifest.execute(manifest_path)
       first_results.size.should eq(1)
-      first_results[0].skipped.should be_false
+      first_results[0].skipped?.should be_false
       File.file?(File.join(out_dir, "ship_hull_albedo.png")).should be_true
       File.file?(File.join(out_dir, "ship_hull_orm.png")).should be_true
       File.file?(File.join(out_dir, "ship_hull_normal.png")).should be_true
@@ -138,12 +138,12 @@ describe "PBR detection, Godot 4 emitters, import auditor, and manifest cooking"
 
       # Second run hits cache
       second_results = manifest.execute(manifest_path)
-      second_results[0].skipped.should be_true
+      second_results[0].skipped?.should be_true
 
       # Mutating an input invalidates cache
       Luster.write(File.join(raw_dir, "hull_roughness.png"), Luster::Image.solid(16, 16, 0.2_f32, 0.2_f32, 0.2_f32, 1.0_f32, Luster::ColorSpace::Linear))
       third_results = manifest.execute(manifest_path)
-      third_results[0].skipped.should be_false
+      third_results[0].skipped?.should be_false
     end
   end
 
@@ -176,7 +176,7 @@ describe "PBR detection, Godot 4 emitters, import auditor, and manifest cooking"
       out_dir = File.join(res_root, "textures")
       opts = Luster::PBR::CookOptions.new(
         output_dir: out_dir,
-        target: "godot4",
+        target: Luster::Target::Godot4,
         res_root: res_root,
         emit_material: true
       )
@@ -205,12 +205,10 @@ describe "PBR detection, Godot 4 emitters, import auditor, and manifest cooking"
         done = Channel(Exception?).new(16)
         16.times do
           spawn do
-            begin
-              Luster.mkdir_p(target)
-              done.send(nil)
-            rescue ex : Exception
-              done.send(ex)
-            end
+            Luster.mkdir_p(target)
+            done.send(nil)
+          rescue ex : Exception
+            done.send(ex)
           end
         end
         16.times do
@@ -235,12 +233,10 @@ describe "PBR detection, Godot 4 emitters, import auditor, and manifest cooking"
       cook_done = Channel(Exception?).new(sets.size)
       sets.each do |set|
         spawn do
-          begin
-            Luster::PBR::Cooker.cook_set(set, opts)
-            cook_done.send(nil)
-          rescue ex : Exception
-            cook_done.send(ex)
-          end
+          Luster::PBR::Cooker.cook_set(set, opts)
+          cook_done.send(nil)
+        rescue ex : Exception
+          cook_done.send(ex)
         end
       end
 
@@ -262,6 +258,50 @@ describe "PBR detection, Godot 4 emitters, import auditor, and manifest cooking"
       expect_raises(File::AlreadyExistsError) do
         Luster.mkdir_p(File.join(file_blocker, "child"))
       end
+    end
+  end
+
+  it "validates manifest fields eagerly on load" do
+    SpecFixtures.with_temp_dir do |dir|
+      cases = [
+        {"target: unreal", "invalid target"},
+        {"defaults:\n  format: bmp", "invalid format"},
+        {"defaults:\n  filter: gaussian", "invalid filter"},
+        {"defaults:\n  normal_convention: maya", "invalid normal_convention"},
+      ]
+
+      cases.each_with_index do |(snippet, _label), idx|
+        path = File.join(dir, "bad_#{idx}.yml")
+        File.write(path, <<-YAML)
+          version: 1
+          #{snippet}
+          sets:
+            - name: hull
+              source: raw
+              output: out
+          YAML
+
+        expect_raises(Luster::ValidationError) do
+          Luster::PBR::Manifest.load(path)
+        end
+      end
+    end
+  end
+
+  it "skips hidden directories like .godot and .git during inspection" do
+    SpecFixtures.with_temp_dir do |dir|
+      visible = File.join(dir, "albedo.png")
+      godot_dir = File.join(dir, ".godot", "imported")
+      git_dir = File.join(dir, ".git", "assets")
+      Dir.mkdir_p(godot_dir)
+      Dir.mkdir_p(git_dir)
+
+      Luster.write(visible, Luster::Image.solid(4, 4, 0.5_f32, 0.5_f32, 0.5_f32))
+      Luster.write(File.join(godot_dir, "albedo.png"), Luster::Image.solid(4, 4, 0.5_f32, 0.5_f32, 0.5_f32))
+      Luster.write(File.join(git_dir, "albedo.png"), Luster::Image.solid(4, 4, 0.5_f32, 0.5_f32, 0.5_f32))
+
+      files = Luster::Inspector.collect_files([dir])
+      files.should eq([visible])
     end
   end
 end

@@ -19,7 +19,7 @@ module Luster
           end
         end
 
-        header_line = headers.map_with_index { |h, idx| h.ljust(widths[idx]) }.join("  ")
+        header_line = headers.map_with_index { |header, idx| header.ljust(widths[idx]) }.join("  ")
         sep_line = widths.map { |w| "-" * w }.join("  ")
         io.puts header_line
         io.puts sep_line

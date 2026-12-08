@@ -9,10 +9,10 @@ describe Luster::Codec do
 
     bytes = Luster.encode(img, format: Luster::Format::PNG)
     info = Luster.inspect(bytes)
-    info.format.should eq("png")
+    info.format.should eq(Luster::Format::PNG)
     info.width.should eq(4)
     info.height.should eq(4)
-    info.power_of_two.should be_true
+    info.power_of_two?.should be_true
 
     decoded = Luster.decode(IO::Memory.new(bytes), color_space: Luster::ColorSpace::Linear)
     r0, g0, b0, a0 = decoded.pixel(0, 0)
@@ -47,7 +47,7 @@ describe Luster::Codec do
 
     webp_bytes = Luster.encode(img, format: Luster::Format::WebP)
     webp_info = Luster.inspect(webp_bytes)
-    webp_info.format.should eq("webp")
+    webp_info.format.should eq(Luster::Format::WebP)
     webp_info.width.should eq(8)
     webp_info.height.should eq(8)
 
@@ -57,10 +57,10 @@ describe Luster::Codec do
 
     jpg_bytes = Luster.encode(img, format: Luster::Format::JPEG, quality: 95)
     jpg_info = Luster.inspect(jpg_bytes)
-    jpg_info.format.should eq("jpg")
+    jpg_info.format.should eq(Luster::Format::JPEG)
     jpg_info.width.should eq(8)
     jpg_info.height.should eq(8)
-    jpg_info.has_alpha.should be_false
+    jpg_info.has_alpha?.should be_false
 
     decoded_jpg = Luster.decode(jpg_bytes, color_space: Luster::ColorSpace::SRGB)
     decoded_jpg.width.should eq(8)
@@ -74,10 +74,10 @@ describe Luster::Codec do
 
     raw_tga = Luster.encode(img, format: Luster::Format::TGA)
     tga_info = Luster.inspect(raw_tga, filename: "test.tga")
-    tga_info.format.should eq("tga")
+    tga_info.format.should eq(Luster::Format::TGA)
     tga_info.width.should eq(4)
     tga_info.height.should eq(2)
-    tga_info.has_alpha.should be_true
+    tga_info.has_alpha?.should be_true
 
     decoded = Luster.decode(raw_tga, color_space: Luster::ColorSpace::Linear, filename: "test.tga")
     r0, g0, b0, a0 = decoded.pixel(0, 0)

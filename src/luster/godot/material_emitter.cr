@@ -58,8 +58,8 @@ module Luster
           io << "[gd_resource type=\"ORMMaterial3D\" load_steps=" << load_steps << " format=3]\n"
           unless ext_resources.empty?
             io << "\n"
-            ext_resources.each do |res_type, path, id|
-              io << "[ext_resource type=\"" << res_type << "\" path=\"" << path << "\" id=\"" << id << "\"]\n"
+            ext_resources.each do |res_type, path, res_id|
+              io << "[ext_resource type=\"" << res_type << "\" path=\"" << path << "\" id=\"" << res_id << "\"]\n"
             end
           end
           io << "\n[resource]\n"
@@ -87,6 +87,8 @@ module Luster
         dir = File.dirname(output_path)
         Luster.mkdir_p(dir)
         File.write(output_path, content)
+      rescue ex : File::Error
+        raise Error.new("Cannot write '#{output_path}': #{ex.message}")
       end
     end
   end

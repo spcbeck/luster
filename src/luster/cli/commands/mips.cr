@@ -20,22 +20,22 @@ module Luster
           show_help = false
           positionals = [] of String
 
-          parser = OptionParser.new do |p|
-            p.banner = "Usage: luster mips <input> -o <out> [options]"
-            p.on("-o PATH", "--output PATH", "Output file (.ktx2/.dds/strip) or directory/prefix") { |v| output_path = v }
-            p.on("--levels N", "Maximum mipmap levels to generate") { |v| max_levels = v.to_i32 }
-            p.on("--filter NAME", "Resampling filter: lanczos (default), bicubic, bilinear, box") { |v| filter = Transforms::Resize::Filter.parse(v) }
-            p.on("--color-space CS", "Input color space: srgb, linear, or hdr") { |v| color_space = ColorSpace.parse(v) }
-            p.on("--normal", "Normal-map mode (forces linear + renormalizes every mip)") { normal_mode = true }
-            p.on("--bleed", "Apply alpha-edge bleed to level 0 before generating mips") { bleed = true }
-            p.on("--bleed-radius PX", "Alpha-edge bleed radius (default 8)") { |v| bleed_radius = v.to_i32 }
-            p.on("--strip", "Pack all mip levels side-by-side into a single horizontal strip image") { strip = true }
-            p.on("--pixel-format FMT", "GPU container pixel format: rgba8, rgba8_srgb, rgba16f, rgba32f") { |v| pixel_format = GPUPixelFormat.parse(v) }
-            p.on("--supercompression MODE", "KTX2 supercompression: none (default) or zlib") { |v| supercompression = Codec::KTX2::Supercompression.parse(v) }
-            p.on("--format FMT", "Output format: png, hdr, webp, jpg, tga, ktx2, dds") { |v| explicit_format = Format.parse(v) }
-            p.on("--quality Q", "JPEG quality 1-100 (default 90)") { |v| quality = v.to_i32 }
-            p.on("-h", "--help", "Show help") { show_help = true }
-            p.unknown_args do |remaining|
+          parser = OptionParser.new do |opt_parser|
+            opt_parser.banner = "Usage: luster mips <input> -o <out> [options]"
+            opt_parser.on("-o PATH", "--output PATH", "Output file (.ktx2/.dds/strip) or directory/prefix") { |v| output_path = v }
+            opt_parser.on("--levels N", "Maximum mipmap levels to generate") { |v| max_levels = v.to_i32 }
+            opt_parser.on("--filter NAME", "Resampling filter: lanczos (default), bicubic, bilinear, box") { |v| filter = Transforms::Resize::Filter.parse(v) }
+            opt_parser.on("--color-space CS", "Input color space: srgb, linear, or hdr") { |v| color_space = ColorSpace.parse(v) }
+            opt_parser.on("--normal", "Normal-map mode (forces linear + renormalizes every mip)") { normal_mode = true }
+            opt_parser.on("--bleed", "Apply alpha-edge bleed to level 0 before generating mips") { bleed = true }
+            opt_parser.on("--bleed-radius PX", "Alpha-edge bleed radius (default 8)") { |v| bleed_radius = v.to_i32 }
+            opt_parser.on("--strip", "Pack all mip levels side-by-side into a single horizontal strip image") { strip = true }
+            opt_parser.on("--pixel-format FMT", "GPU container pixel format: rgba8, rgba8_srgb, rgba16f, rgba32f") { |v| pixel_format = GPUPixelFormat.parse(v) }
+            opt_parser.on("--supercompression MODE", "KTX2 supercompression: none (default) or zlib") { |v| supercompression = Codec::KTX2::Supercompression.parse(v) }
+            opt_parser.on("--format FMT", "Output format: png, hdr, webp, jpg, tga, ktx2, dds") { |v| explicit_format = Format.parse(v) }
+            opt_parser.on("--quality Q", "JPEG quality 1-100 (default 90)") { |v| quality = v.to_i32 }
+            opt_parser.on("-h", "--help", "Show help") { show_help = true }
+            opt_parser.unknown_args do |remaining|
               positionals.concat(remaining)
             end
           end
@@ -82,25 +82,16 @@ module Luster
             return 0
           end
 
-          if out_fmt == Format::KTX2
-            dir = File.dirname(out_target)
-            Dir.mkdir_p(dir) unless dir.empty? || dir == "."
+          if out_fmt && out_fmt.gpu_container?
             packed = levels.map { |lvl| [lvl] }
-            File.open(out_target, "wb") do |file|
-              Codec::KTX2.encode(packed, file, pixel_format: pixel_format, supercompression: supercompression)
-            end
-            stdout.puts "Wrote #{out_target} (#{img.width}x#{img.height}, #{levels.size} mip levels, ktx2)"
-            return 0
-          end
-
-          if out_fmt == Format::DDS
-            dir = File.dirname(out_target)
-            Dir.mkdir_p(dir) unless dir.empty? || dir == "."
-            packed = levels.map { |lvl| [lvl] }
-            File.open(out_target, "wb") do |file|
-              Codec::DDS.encode(packed, file, pixel_format: pixel_format)
-            end
-            stdout.puts "Wrote #{out_target} (#{img.width}x#{img.height}, #{levels.size} mip levels, dds)"
+            Luster.write_gpu_container(
+              out_target,
+              packed,
+              format: out_fmt,
+              pixel_format: pixel_format,
+              supercompression: supercompression
+            )
+            stdout.puts "Wrote #{out_target} (#{img.width}x#{img.height}, #{levels.size} mip levels, #{out_fmt.label})"
             return 0
           end
 
@@ -113,7 +104,7 @@ module Luster
                           else
                             {File.dirname(out_target), File.basename(out_target, File.extname(out_target))}
                           end
-          Dir.mkdir_p(out_dir) unless out_dir.empty? || out_dir == "."
+          Luster.mkdir_p(out_dir)
 
           levels.each_with_index do |lvl, idx|
             mip_path = File.join(out_dir, "#{stem}_mip#{idx}#{fmt.extension}")

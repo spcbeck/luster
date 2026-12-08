@@ -20,22 +20,22 @@ module Luster
           show_help = false
           positionals = [] of String
 
-          parser = OptionParser.new do |p|
-            p.banner = "Usage: luster normal <input> -o <out> [options]"
-            p.on("-o FILE", "--output FILE", "Output image path") { |v| output_path = v }
-            p.on("--flip-y", "Flip green channel (DirectX Y- <-> OpenGL Y+)") { flip_y = true }
-            p.on("--renormalize", "Normalize normal vectors to unit length") { renormalize = true }
-            p.on("--from-height", "Generate tangent-space OpenGL normal map from heightmap") { from_height = true }
-            p.on("--strength VAL", "Height-to-normal slope strength (default 1.0)") { |v| strength = v.to_f32 }
-            p.on("--filter NAME", "Height gradient filter: sobel (default) or scharr") { |v| height_filter = Transforms::Normal::HeightFilter.parse(v) }
-            p.on("--wrap", "Wrap coordinates across image edges when computing height gradients") { wrap = true }
-            p.on("--blend-detail FILE", "Blend a detail normal map onto input using RNM") { |v| blend_detail_path = v }
-            p.on("--detail-strength VAL", "Detail normal blend strength (default 1.0)") { |v| detail_strength = v.to_f32 }
-            p.on("--strict", "Error if detail normal dimensions differ from base") { strict = true }
-            p.on("--format FMT", "Output format: png (default), webp, jpg, tga") { |v| explicit_format = Format.parse(v) }
-            p.on("--quality Q", "JPEG quality 1-100 (default 90)") { |v| quality = v.to_i32 }
-            p.on("-h", "--help", "Show help") { show_help = true }
-            p.unknown_args do |remaining|
+          parser = OptionParser.new do |opt_parser|
+            opt_parser.banner = "Usage: luster normal <input> -o <out> [options]"
+            opt_parser.on("-o FILE", "--output FILE", "Output image path") { |v| output_path = v }
+            opt_parser.on("--flip-y", "Flip green channel (DirectX Y- <-> OpenGL Y+)") { flip_y = true }
+            opt_parser.on("--renormalize", "Normalize normal vectors to unit length") { renormalize = true }
+            opt_parser.on("--from-height", "Generate tangent-space OpenGL normal map from heightmap") { from_height = true }
+            opt_parser.on("--strength VAL", "Height-to-normal slope strength (default 1.0)") { |v| strength = v.to_f32 }
+            opt_parser.on("--filter NAME", "Height gradient filter: sobel (default) or scharr") { |v| height_filter = Transforms::Normal::HeightFilter.parse(v) }
+            opt_parser.on("--wrap", "Wrap coordinates across image edges when computing height gradients") { wrap = true }
+            opt_parser.on("--blend-detail FILE", "Blend a detail normal map onto input using RNM") { |v| blend_detail_path = v }
+            opt_parser.on("--detail-strength VAL", "Detail normal blend strength (default 1.0)") { |v| detail_strength = v.to_f32 }
+            opt_parser.on("--strict", "Error if detail normal dimensions differ from base") { strict = true }
+            opt_parser.on("--format FMT", "Output format: png (default), webp, jpg, tga, hdr, ktx2, dds") { |v| explicit_format = Format.parse(v) }
+            opt_parser.on("--quality Q", "JPEG quality 1-100 (default 90)") { |v| quality = v.to_i32 }
+            opt_parser.on("-h", "--help", "Show help") { show_help = true }
+            opt_parser.unknown_args do |remaining|
               positionals.concat(remaining)
             end
           end

@@ -4,13 +4,13 @@ describe Luster::Transforms::Mips do
   it "computes exact mip chain dimensions for POT and non-POT textures" do
     pot = Luster::Image.solid(64, 64, 0.5_f32, 0.5_f32, 0.5_f32)
     pot_mips = Luster::Transforms::Mips.generate(pot)
-    pot_mips.map { |m| {m.width, m.height} }.should eq([
+    pot_mips.map { |mip| {mip.width, mip.height} }.should eq([
       {64, 64}, {32, 32}, {16, 16}, {8, 8}, {4, 4}, {2, 2}, {1, 1},
     ])
 
     npot = Luster::Image.solid(24, 12, 0.5_f32, 0.5_f32, 0.5_f32)
     npot_mips = Luster::Transforms::Mips.generate(npot)
-    npot_mips.map { |m| {m.width, m.height} }.should eq([
+    npot_mips.map { |mip| {mip.width, mip.height} }.should eq([
       {24, 12}, {12, 6}, {6, 3}, {3, 1}, {1, 1},
     ])
   end

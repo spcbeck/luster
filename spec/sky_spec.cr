@@ -68,9 +68,9 @@ describe Luster::Transforms::Sky do
       cross.height.should eq(expected_h)
 
       extracted = Luster::Transforms::Sky.cross_to_cubemap(cross, layout: Luster::Transforms::Sky::CrossLayout::Auto)
-      6.times do |f|
-        extracted[f].pixel(3, 3)[0].should be_close(cmap[f].pixel(3, 3)[0], 1e-6_f32)
-        extracted[f].pixel(3, 3)[2].should be_close(cmap[f].pixel(3, 3)[2], 1e-6_f32)
+      6.times do |face_idx|
+        extracted[face_idx].pixel(3, 3)[0].should be_close(cmap[face_idx].pixel(3, 3)[0], 1e-6_f32)
+        extracted[face_idx].pixel(3, 3)[2].should be_close(cmap[face_idx].pixel(3, 3)[2], 1e-6_f32)
       end
     end
   end
@@ -94,5 +94,20 @@ describe Luster::Transforms::Sky do
       g.should be > b
       b.should be > 0.0_f32
     end
+  end
+
+  it "updates Cubemap color_space across all faces and samples wrapped coordinates" do
+    faces = Array(Luster::Image).new(6) do
+      Luster::Image.solid(4, 4, 0.2_f32, 0.4_f32, 0.6_f32, 1.0_f32, Luster::ColorSpace::Linear)
+    end
+    cmap = Luster::Cubemap.new(faces)
+    cmap.color_space = Luster::ColorSpace::HDR
+    cmap.faces.each(&.color_space.should(eq(Luster::ColorSpace::HDR)))
+
+    img = Luster::Image.new(2, 2, Luster::ColorSpace::Linear)
+    img.set_pixel(0, 0, 0.1_f32, 0.2_f32, 0.3_f32, 1.0_f32)
+    img.set_pixel(1, 1, 0.9_f32, 0.8_f32, 0.7_f32, 1.0_f32)
+    img.sample_wrapped(2, 2).should eq(img.pixel(0, 0))
+    img.sample_wrapped(-1, -1).should eq(img.pixel(1, 1))
   end
 end

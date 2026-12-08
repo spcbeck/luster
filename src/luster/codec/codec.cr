@@ -1,4 +1,5 @@
 require "json"
+require "./binary"
 require "./tga"
 require "./crimage"
 require "./hdr"
@@ -6,7 +7,7 @@ require "./ktx2"
 require "./dds"
 
 module Luster
-  # Supported image and GPU container formats in luster v0.2.
+  # Supported image and GPU container formats in luster v0.3.
   enum Format
     PNG
     JPEG
@@ -18,28 +19,34 @@ module Luster
 
     def extension : String
       case self
-      when PNG  then ".png"
-      when JPEG then ".jpg"
-      when WebP then ".webp"
-      when TGA  then ".tga"
-      when HDR  then ".hdr"
-      when KTX2 then ".ktx2"
-      when DDS  then ".dds"
-      else           ".png"
+      in PNG  then ".png"
+      in JPEG then ".jpg"
+      in WebP then ".webp"
+      in TGA  then ".tga"
+      in HDR  then ".hdr"
+      in KTX2 then ".ktx2"
+      in DDS  then ".dds"
       end
     end
 
     def label : String
       case self
-      when PNG  then "png"
-      when JPEG then "jpg"
-      when WebP then "webp"
-      when TGA  then "tga"
-      when HDR  then "hdr"
-      when KTX2 then "ktx2"
-      when DDS  then "dds"
-      else           "png"
+      in PNG  then "png"
+      in JPEG then "jpg"
+      in WebP then "webp"
+      in TGA  then "tga"
+      in HDR  then "hdr"
+      in KTX2 then "ktx2"
+      in DDS  then "dds"
       end
+    end
+
+    def to_json(json : JSON::Builder) : Nil
+      json.string(label)
+    end
+
+    def self.new(pull : JSON::PullParser) : self
+      parse(pull.read_string)
     end
 
     def gpu_container? : Bool
@@ -69,7 +76,6 @@ module Luster
       when ".hdr"          then HDR
       when ".ktx2"         then KTX2
       when ".dds"          then DDS
-      else                      nil
       end
     end
 
@@ -77,9 +83,9 @@ module Luster
       from_extension?(path) || raise FormatError.new("Unknown image file extension for '#{path}'")
     end
 
-    # Detects image format from magic bytes, falling back to filename extension for TGA.
+    # Detects image format from magic bytes, falling back to filename extension.
     def self.detect(bytes : Bytes, filename : String? = nil) : Format
-      if bytes.size >= 8 && bytes[0, 8] == "\x89PNG\r\n\x1a\n".to_slice
+      if bytes.size >= 8 && bytes[0, 8] == Codec::PNG_MAGIC
         return PNG
       end
       if bytes.size >= 3 && bytes[0] == 0xFF_u8 && bytes[1] == 0xD8_u8 && bytes[2] == 0xFF_u8
@@ -96,9 +102,6 @@ module Luster
       end
       if Codec::HDR.looks_like_hdr?(bytes)
         return HDR
-      end
-      if filename && File.extname(filename).downcase == ".tga" && Codec::TGA.looks_like_tga?(bytes)
-        return TGA
       end
       if Codec::TGA.looks_like_tga?(bytes)
         return TGA
@@ -117,13 +120,13 @@ module Luster
     include JSON::Serializable
 
     getter path : String?
-    getter format : String
+    getter format : Format
     getter width : Int32
     getter height : Int32
     getter channels : Int32
     getter bit_depth : Int32
-    getter has_alpha : Bool
-    getter power_of_two : Bool
+    getter? has_alpha : Bool
+    getter? power_of_two : Bool
     getter file_size : Int64
     getter mip_levels : Int32
     getter face_count : Int32
@@ -131,7 +134,7 @@ module Luster
     getter supercompression : String?
 
     def initialize(
-      @format : String,
+      @format : Format,
       @width : Int32,
       @height : Int32,
       @channels : Int32,
@@ -154,17 +157,17 @@ module Luster
     def self.decode(bytes : Bytes, color_space : ColorSpace? = nil, format : Format? = nil, filename : String? = nil) : Image
       fmt = format || Format.detect(bytes, filename)
       case fmt
-      when .tga?
+      in Format::TGA
         TGA.decode(bytes, color_space || ColorSpace::SRGB)
-      when .hdr?
+      in Format::HDR
         HDR.decode(bytes, color_space || ColorSpace::HDR)
-      when .ktx2?
+      in Format::KTX2
         container = KTX2.decode(bytes, color_space)
         container.mip_levels[0][0]
-      when .dds?
+      in Format::DDS
         container = DDS.decode(bytes, color_space)
         container.mip_levels[0][0]
-      else
+      in Format::PNG, Format::JPEG, Format::WebP
         CrImageAdapter.decode(bytes, fmt, color_space || ColorSpace::SRGB)
       end
     end
@@ -176,15 +179,15 @@ module Luster
 
     def self.encode(image : Image, io : IO, format : Format = Format::PNG, quality : Int32 = 90) : Nil
       case format
-      when .tga?
+      in Format::TGA
         TGA.encode(image, io)
-      when .hdr?
+      in Format::HDR
         HDR.encode(image, io)
-      when .ktx2?
+      in Format::KTX2
         KTX2.encode(image, io)
-      when .dds?
+      in Format::DDS
         DDS.encode(image, io)
-      else
+      in Format::PNG, Format::JPEG, Format::WebP
         CrImageAdapter.encode(image, io, format, quality)
       end
     end
@@ -200,28 +203,28 @@ module Luster
       file_size = bytes.size.to_i64
 
       case fmt
-      when .png?
+      in Format::PNG
         inspect_png(bytes, file_size, filename)
-      when .jpeg?
+      in Format::JPEG
         inspect_jpeg(bytes, file_size, filename)
-      when .web_p?
+      in Format::WebP
         inspect_webp(bytes, file_size, filename)
-      when .tga?
+      in Format::TGA
         tga = TGA.inspect(bytes)
         ImageInfo.new(
-          format: fmt.label,
+          format: fmt,
           width: tga.width,
           height: tga.height,
           channels: tga.channels,
           bit_depth: tga.bit_depth,
-          has_alpha: tga.has_alpha,
+          has_alpha: tga.has_alpha?,
           file_size: file_size,
           path: filename
         )
-      when .hdr?
+      in Format::HDR
         hdr = HDR.inspect(bytes)
         ImageInfo.new(
-          format: fmt.label,
+          format: fmt,
           width: hdr.width,
           height: hdr.height,
           channels: 3,
@@ -230,15 +233,15 @@ module Luster
           file_size: file_size,
           path: filename
         )
-      when .ktx2?
+      in Format::KTX2
         k = KTX2.inspect(bytes)
         ImageInfo.new(
-          format: fmt.label,
+          format: fmt,
           width: k.width,
           height: k.height,
           channels: k.channels,
           bit_depth: k.bit_depth,
-          has_alpha: k.has_alpha,
+          has_alpha: k.has_alpha?,
           file_size: file_size,
           path: filename,
           mip_levels: k.level_count,
@@ -246,23 +249,21 @@ module Luster
           gpu_format: k.vk_format_name,
           supercompression: k.supercompression_name
         )
-      when .dds?
+      in Format::DDS
         d = DDS.inspect(bytes)
         ImageInfo.new(
-          format: fmt.label,
+          format: fmt,
           width: d.width,
           height: d.height,
           channels: d.channels,
           bit_depth: d.bit_depth,
-          has_alpha: d.has_alpha,
+          has_alpha: d.has_alpha?,
           file_size: file_size,
           path: filename,
           mip_levels: d.level_count,
           face_count: d.face_count,
           gpu_format: d.format_name
         )
-      else
-        raise FormatError.new("Unsupported format #{fmt}")
       end
     end
 
@@ -272,8 +273,8 @@ module Luster
       chunk_type = String.new(bytes[12, 4])
       raise FormatError.new("PNG missing IHDR chunk") unless chunk_type == "IHDR"
 
-      width = IO::ByteFormat::BigEndian.decode(UInt32, bytes[16, 4]).to_i32
-      height = IO::ByteFormat::BigEndian.decode(UInt32, bytes[20, 4]).to_i32
+      width = Binary.checked_dimension(IO::ByteFormat::BigEndian.decode(UInt32, bytes[16, 4]), "PNG width")
+      height = Binary.checked_dimension(IO::ByteFormat::BigEndian.decode(UInt32, bytes[20, 4]), "PNG height")
       bit_depth = bytes[24].to_i32
       color_type = bytes[25]
 
@@ -287,7 +288,7 @@ module Luster
                             end
 
       ImageInfo.new(
-        format: Format::PNG.label,
+        format: Format::PNG,
         width: width,
         height: height,
         channels: channels,
@@ -329,7 +330,7 @@ module Luster
           width = IO::ByteFormat::BigEndian.decode(UInt16, bytes[pos + 5, 2]).to_i32
           channels = bytes[pos + 7].to_i32
           return ImageInfo.new(
-            format: Format::JPEG.label,
+            format: Format::JPEG,
             width: width,
             height: height,
             channels: channels,
@@ -351,7 +352,7 @@ module Luster
       has_alpha = cfg.color_model.name.includes?("RGBA")
       channels = has_alpha ? 4 : 3
       ImageInfo.new(
-        format: Format::WebP.label,
+        format: Format::WebP,
         width: cfg.width,
         height: cfg.height,
         channels: channels,

@@ -141,9 +141,59 @@ describe "luster CLI integration" do
       code, _, _ = run_bin(bin_path, ["sky", hdr_path, "--to", "cubemap", "--face-size", "8", "--mips", "-o", sky_dds_path])
       code.should eq(0)
       dds_info = Luster.inspect_file(sky_dds_path)
-      dds_info.format.should eq("dds")
+      dds_info.format.should eq(Luster::Format::DDS)
       dds_info.face_count.should eq(6)
       dds_info.mip_levels.should eq(4)
+    end
+  end
+
+  it "applies cook manifest overrides, recursive directory mode, and handles File::Error cleanly" do
+    SpecFixtures.with_temp_dir do |dir|
+      raw_dir = File.join(dir, "raw")
+      sub_dir = File.join(raw_dir, "nested")
+      out_dir = File.join(dir, "out")
+      proj_dir = File.join(dir, "godot")
+      Dir.mkdir_p(sub_dir)
+      Dir.mkdir_p(proj_dir)
+
+      Luster.write(File.join(sub_dir, "crate_albedo.png"), Luster::Image.solid(16, 16, 0.7_f32, 0.7_f32, 0.7_f32))
+
+      # Directory recursive mode via CLI
+      stdout = IO::Memory.new
+      stderr = IO::Memory.new
+      code = Luster::CLI.run(["cook", raw_dir, "-o", out_dir, "--recursive", "--max-size", "8"], stdout, stderr)
+      code.should eq(0)
+      File.file?(File.join(out_dir, "nested", "crate_albedo.png")).should be_true
+
+      # Manifest overrides (--no-material, --filter)
+      manifest_path = File.join(dir, "luster.yml")
+      File.write(manifest_path, <<-YAML)
+        version: 1
+        target: godot4
+        res_root: godot
+        defaults:
+          emit_material: true
+        sets:
+          - name: crate
+            source: raw/nested
+            output: godot/cooked
+        YAML
+
+      stdout.clear
+      stderr.clear
+      code = Luster::CLI.run(["cook", manifest_path, "--no-material", "--filter", "bilinear", "--max-size", "8"], stdout, stderr)
+      code.should eq(0)
+      File.file?(File.join(proj_dir, "cooked", "crate_albedo.png")).should be_true
+      File.file?(File.join(proj_dir, "cooked", "crate.tres")).should be_false
+
+      # Unwritable path (output path points inside a regular file) returns exit code 1 without raw backtrace
+      blocker = File.join(dir, "blocker")
+      File.write(blocker, "not a directory")
+      stdout.clear
+      stderr.clear
+      err_code = Luster::CLI.run(["bleed", File.join(sub_dir, "crate_albedo.png"), "-o", File.join(blocker, "out.png")], stdout, stderr)
+      err_code.should eq(1)
+      stderr.to_s.should start_with("Error:")
     end
   end
 end

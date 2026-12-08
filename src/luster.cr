@@ -1,24 +1,29 @@
 require "./luster/errors"
 require "./luster/color_space"
+require "./luster/target"
+require "./luster/audit_issue"
 require "./luster/image"
+require "./luster/cubemap"
+require "./luster/codec/codec"
 require "./luster/transforms/bleed"
 require "./luster/transforms/normal"
 require "./luster/transforms/resize"
 require "./luster/transforms/pack"
 require "./luster/transforms/mips"
 require "./luster/transforms/sky"
-require "./luster/codec/codec"
 require "./luster/pbr/detector"
 require "./luster/godot/material_emitter"
 require "./luster/godot/import_auditor"
 require "./luster/inspector"
 require "./luster/checker"
 require "./luster/pbr/set"
+require "./luster/pbr/build_cache"
+require "./luster/pbr/runner"
 require "./luster/pbr/manifest"
 
 # Pure-Crystal PBR & game texture pipeline library and CLI.
 module Luster
-  VERSION = "0.3.0"
+  VERSION = "0.4.0"
 
   # Decodes raw image bytes into a linear-light `Luster::Image`.
   def self.decode(bytes : Bytes, color_space : ColorSpace? = nil, format : Format? = nil, filename : String? = nil) : Image
@@ -55,6 +60,30 @@ module Luster
     Luster.mkdir_p(dir)
     File.open(path, "wb") do |file|
       Codec.encode(image, file, fmt, quality)
+    end
+  rescue ex : File::Error
+    raise Error.new("Cannot write '#{path}': #{ex.message}")
+  end
+
+  # Encodes and writes a `[level][face]` mip/cubemap container to disk as KTX2 or DDS.
+  def self.write_gpu_container(
+    path : String,
+    mip_levels : Array(Array(Image)),
+    format : Format,
+    pixel_format : GPUPixelFormat? = nil,
+    supercompression : Codec::KTX2::Supercompression = Codec::KTX2::Supercompression::None,
+  ) : Nil
+    raise ValidationError.new("Format '#{format.label}' is not a GPU container format (expected ktx2 or dds)") unless format.gpu_container?
+    Luster.mkdir_p(File.dirname(path))
+    File.open(path, "wb") do |file|
+      case format
+      when .ktx2?
+        Codec::KTX2.encode(mip_levels, file, pixel_format: pixel_format, supercompression: supercompression)
+      when .dds?
+        Codec::DDS.encode(mip_levels, file, pixel_format: pixel_format)
+      else
+        raise ValidationError.new("Format '#{format.label}' is not a GPU container format")
+      end
     end
   rescue ex : File::Error
     raise Error.new("Cannot write '#{path}': #{ex.message}")

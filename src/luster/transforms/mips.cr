@@ -71,15 +71,15 @@ module Luster
         end
         num_levels = face_chains[0].size
         Array(Array(Image)).new(num_levels) do |lvl|
-          Array(Image).new(6) { |f| face_chains[f][lvl] }
+          Array(Image).new(6) { |face_idx| face_chains[face_idx][lvl] }
         end
       end
 
-      # Packs a mip chain side-by-side into a single horizontal strip (`sum(widths) x level0.height`).
+      # Packs a mip chain side-by-side into a single horizontal strip (`sum(widths) x max(heights)`).
       def self.to_strip(levels : Array(Image)) : Image
         raise ValidationError.new("Cannot build mip strip from empty level list") if levels.empty?
         total_w = levels.sum(&.width)
-        total_h = levels[0].height
+        total_h = levels.max_of(&.height)
         cs = levels[0].color_space
 
         strip = Image.new(total_w, total_h, cs)

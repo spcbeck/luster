@@ -51,7 +51,8 @@ module Luster
         h = bounds.height
         raise FormatError.new("Decoded image has invalid dimensions #{w}x#{h}") if w <= 0 || h <= 0
 
-        pixels = Slice(Float32).new(w * h * 4, 0.0_f32)
+        total_floats = Binary.checked_byte_size(w, h, 4)
+        pixels = Slice(Float32).new(total_floats, 0.0_f32)
         srgb = color_space.srgb?
         min_x = bounds.min.x
         min_y = bounds.min.y
@@ -158,32 +159,7 @@ module Luster
 
       def self.to_nrgba(image : Image) : CrImage::NRGBA
         nrgba = CrImage.nrgba(image.width, image.height)
-        out = nrgba.pix
-        pix = image.pixels
-        srgb = image.color_space.srgb?
-        total = image.width * image.height
-
-        i = 0
-        while i < total
-          idx = i * 4
-          r = pix[idx].clamp(0.0_f32, 1.0_f32)
-          g = pix[idx + 1].clamp(0.0_f32, 1.0_f32)
-          b = pix[idx + 2].clamp(0.0_f32, 1.0_f32)
-          a = pix[idx + 3].clamp(0.0_f32, 1.0_f32)
-
-          if srgb
-            r = ColorSpace.linear_to_srgb(r)
-            g = ColorSpace.linear_to_srgb(g)
-            b = ColorSpace.linear_to_srgb(b)
-          end
-
-          out[idx] = (r * 255.0_f32).round.clamp(0.0_f32, 255.0_f32).to_u8
-          out[idx + 1] = (g * 255.0_f32).round.clamp(0.0_f32, 255.0_f32).to_u8
-          out[idx + 2] = (b * 255.0_f32).round.clamp(0.0_f32, 255.0_f32).to_u8
-          out[idx + 3] = (a * 255.0_f32).round.clamp(0.0_f32, 255.0_f32).to_u8
-          i += 1
-        end
-
+        Binary.encode_rgba8(image, nrgba.pix, image.color_space.srgb?)
         nrgba
       end
     end

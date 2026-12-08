@@ -11,6 +11,9 @@ module Luster
     def initialize(@width : Int32, @height : Int32, @color_space : ColorSpace = ColorSpace::SRGB, pixels : Slice(Float32)? = nil)
       raise ValidationError.new("Image width and height must be positive (got #{@width}x#{@height})") if @width <= 0 || @height <= 0
       expected = @width.to_i64 * @height.to_i64 * 4_i64
+      if expected > Int32::MAX
+        raise ValidationError.new("Image dimensions #{@width}x#{@height} exceed maximum buffer size")
+      end
       if buf = pixels
         raise ValidationError.new("Pixel buffer length #{buf.size} does not match expected #{expected}") unless buf.size.to_i64 == expected
         @pixels = buf

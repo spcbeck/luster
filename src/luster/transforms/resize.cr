@@ -22,23 +22,22 @@ module Luster
 
         def radius : Float64
           case self
-          when Lanczos  then 3.0
-          when Bicubic  then 2.0
-          when Bilinear then 1.0
-          when Box      then 0.5
-          else               1.0
+          in Lanczos  then 3.0
+          in Bicubic  then 2.0
+          in Bilinear then 1.0
+          in Box      then 0.5
           end
         end
 
         def weight(x : Float64) : Float64
           ax = x.abs
           case self
-          when Lanczos
+          in Lanczos
             return 1.0 if ax < 1e-8
             return 0.0 if ax >= 3.0
             px = Math::PI * ax
             (Math.sin(px) / px) * (Math.sin(px / 3.0) / (px / 3.0))
-          when Bicubic
+          in Bicubic
             # Catmull-Rom spline (a = -0.5)
             if ax < 1.0
               1.5 * ax * ax * ax - 2.5 * ax * ax + 1.0
@@ -47,12 +46,10 @@ module Luster
             else
               0.0
             end
-          when Bilinear
+          in Bilinear
             ax < 1.0 ? 1.0 - ax : 0.0
-          when Box
+          in Box
             ax <= 0.5 ? 1.0 : 0.0
-          else
-            0.0
           end
         end
       end
@@ -132,11 +129,7 @@ module Luster
 
         # Pass 2: Vertical (dst_w x src.height -> dst_w x dst_h)
         final_pix = if dst_h == src.height
-                      if dst_w == src.width
-                        src.pixels.dup
-                      else
-                        temp
-                      end
+                      temp
                     else
                       resample_vertical(temp, dst_w, src.height, dst_h, filter, hdr)
                     end
@@ -240,14 +233,14 @@ module Luster
             b = 0.0
             a = 0.0
 
-            tap.weights.each_with_index do |wt, j|
-              next if wt == 0.0
+            tap.weights.each_with_index do |weight, j|
+              next if weight == 0.0
               sy = (tap.start + j).clamp(0, max_y)
               s_idx = (sy * w + x) * 4
-              r += src[s_idx].to_f64 * wt
-              g += src[s_idx + 1].to_f64 * wt
-              b += src[s_idx + 2].to_f64 * wt
-              a += src[s_idx + 3].to_f64 * wt
+              r += src[s_idx].to_f64 * weight
+              g += src[s_idx + 1].to_f64 * weight
+              b += src[s_idx + 2].to_f64 * weight
+              a += src[s_idx + 3].to_f64 * weight
             end
 
             d_idx = dst_row + x * 4

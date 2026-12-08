@@ -45,5 +45,10 @@ module Luster
         (1.055 * (v ** (1.0 / 2.4)) - 0.055).to_f32
       end
     end
+
+    # Computes Rec. 709 relative luminance from linear RGB components.
+    def self.luma(r : Float32, g : Float32, b : Float32) : Float32
+      0.2126_f32 * r + 0.7152_f32 * g + 0.0722_f32 * b
+    end
   end
 end

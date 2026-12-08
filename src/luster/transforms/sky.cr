@@ -1,38 +1,4 @@
 module Luster
-  # Six-face square cubemap in standard right-handed OpenGL/KTX2/DDS face order:
-  # `0: +X (px)`, `1: -X (nx)`, `2: +Y (py)`, `3: -Y (ny)`, `4: +Z (pz)`, `5: -Z (nz)`.
-  class Cubemap
-    FACE_NAMES = ["px", "nx", "py", "ny", "pz", "nz"]
-
-    getter faces : Array(Image)
-    getter face_size : Int32
-
-    def initialize(@faces : Array(Image))
-      raise ValidationError.new("Cubemap must have exactly 6 faces (got #{@faces.size})") unless @faces.size == 6
-      size = @faces[0].width
-      raise ValidationError.new("Cubemap face size must be positive (got #{size})") if size <= 0
-      @faces.each_with_index do |face, idx|
-        unless face.width == size && face.height == size
-          raise ValidationError.new("Cubemap face #{FACE_NAMES[idx]} dimensions #{face.width}x#{face.height} must be square #{size}x#{size}")
-        end
-      end
-      @face_size = size
-    end
-
-    def color_space : ColorSpace
-      @faces[0].color_space
-    end
-
-    def color_space=(cs : ColorSpace) : ColorSpace
-      @faces.each { |f| f.color_space = cs }
-      cs
-    end
-
-    def [](index : Int32) : Image
-      @faces[index]
-    end
-  end
-
   module Transforms
     # Skybox, planet texture, and HDR exposure/tonemapping utilities.
     module Sky
@@ -143,26 +109,7 @@ module Luster
         cs = cubemap.color_space
 
         resolved = layout.auto? ? CrossLayout::Horizontal : layout
-        cols, rows, placements = case resolved
-                                 when .horizontal?
-                                   # Standard 4x3 horizontal cross:
-                                   #       [+Y]
-                                   # [-X]  [+Z]  [+X]  [-Z]
-                                   #       [-Y]
-                                   {4, 3, [{2, 1, 0}, {0, 1, 1}, {1, 0, 2}, {1, 2, 3}, {1, 1, 4}, {3, 1, 5}]}
-                                 when .vertical?
-                                   # Standard 3x4 vertical cross (bottom -Z):
-                                   #       [+Y]
-                                   # [-X]  [+Z]  [+X]
-                                   #       [-Y]
-                                   #       [-Z]
-                                   {3, 4, [{2, 1, 0}, {0, 1, 1}, {1, 0, 2}, {1, 2, 3}, {1, 1, 4}, {1, 3, 5}]}
-                                 when .strip?
-                                   # 6x1 strip: +X, -X, +Y, -Y, +Z, -Z
-                                   {6, 1, [{0, 0, 0}, {1, 0, 1}, {2, 0, 2}, {3, 0, 3}, {4, 0, 4}, {5, 0, 5}]}
-                                 else
-                                   raise ValidationError.new("Unsupported cross layout #{layout}")
-                                 end
+        cols, rows, placements = cross_grid(resolved)
 
         out_img = Image.new(cols * s, rows * s, cs)
         placements.each do |col, row, face_idx|
@@ -173,22 +120,8 @@ module Luster
 
       # Extracts a 6-face `Cubemap` from a Horizontal (4x3), Vertical (3x4), or Strip (6x1) layout.
       def self.cross_to_cubemap(image : Image, layout : CrossLayout = CrossLayout::Auto) : Cubemap
-        resolved = if layout.auto?
-                     detect_cross_layout(image.width, image.height)
-                   else
-                     layout
-                   end
-
-        cols, rows, placements = case resolved
-                                 when .horizontal?
-                                   {4, 3, [{2, 1, 0}, {0, 1, 1}, {1, 0, 2}, {1, 2, 3}, {1, 1, 4}, {3, 1, 5}]}
-                                 when .vertical?
-                                   {3, 4, [{2, 1, 0}, {0, 1, 1}, {1, 0, 2}, {1, 2, 3}, {1, 1, 4}, {1, 3, 5}]}
-                                 when .strip?
-                                   {6, 1, [{0, 0, 0}, {1, 0, 1}, {2, 0, 2}, {3, 0, 3}, {4, 0, 4}, {5, 0, 5}]}
-                                 else
-                                   raise ValidationError.new("Unsupported cross layout #{layout}")
-                                 end
+        resolved = layout.auto? ? detect_cross_layout(image.width, image.height) : layout
+        cols, rows, placements = cross_grid(resolved)
 
         unless image.width % cols == 0 && image.height % rows == 0 && (image.width // cols) == (image.height // rows)
           raise ValidationError.new("Image dimensions #{image.width}x#{image.height} do not match #{resolved} cubemap grid (#{cols}x#{rows} square tiles)")
@@ -203,15 +136,39 @@ module Luster
         Cubemap.new(faces.compact)
       end
 
-      def self.detect_cross_layout(width : Int32, height : Int32) : CrossLayout
+      def self.detect_cross_layout?(width : Int32, height : Int32) : CrossLayout?
         if width * 3 == height * 4
           CrossLayout::Horizontal
         elsif width * 4 == height * 3
           CrossLayout::Vertical
         elsif width == height * 6
           CrossLayout::Strip
-        else
+        end
+      end
+
+      def self.detect_cross_layout(width : Int32, height : Int32) : CrossLayout
+        detect_cross_layout?(width, height) ||
           raise ValidationError.new("Cannot auto-detect cubemap cross layout from #{width}x#{height} (expected 4:3, 3:4, or 6:1)")
+      end
+
+      private def self.cross_grid(layout : CrossLayout) : {Int32, Int32, Array({Int32, Int32, Int32})}
+        case layout
+        in CrossLayout::Auto, CrossLayout::Horizontal
+          # Standard 4x3 horizontal cross:
+          #       [+Y]
+          # [-X]  [+Z]  [+X]  [-Z]
+          #       [-Y]
+          {4, 3, [{2, 1, 0}, {0, 1, 1}, {1, 0, 2}, {1, 2, 3}, {1, 1, 4}, {3, 1, 5}]}
+        in CrossLayout::Vertical
+          # Standard 3x4 vertical cross (bottom -Z):
+          #       [+Y]
+          # [-X]  [+Z]  [+X]
+          #       [-Y]
+          #       [-Z]
+          {3, 4, [{2, 1, 0}, {0, 1, 1}, {1, 0, 2}, {1, 2, 3}, {1, 1, 4}, {1, 3, 5}]}
+        in CrossLayout::Strip
+          # 6x1 strip: +X, -X, +Y, -Y, +Z, -Z
+          {6, 1, [{0, 0, 0}, {1, 0, 1}, {2, 0, 2}, {3, 0, 3}, {4, 0, 4}, {5, 0, 5}]}
         end
       end
 
@@ -247,9 +204,9 @@ module Luster
           3.times do |ch|
             x = Math.max(0.0_f64, pix[idx + ch].to_f64)
             mapped = case mode
-                     when .reinhard?
+                     in ToneMap::Reinhard
                        x / (1.0 + x)
-                     when .aces?
+                     in ToneMap::ACES
                        # Krzysztof Narkowicz ACES fitted curve
                        a = 2.51
                        b = 0.03
@@ -257,7 +214,7 @@ module Luster
                        d = 0.59
                        e = 0.14
                        ((x * (a * x + b)) / (x * (c * x + d) + e)).clamp(0.0, 1.0)
-                     else
+                     in ToneMap::None
                        x.clamp(0.0, 1.0)
                      end
             pix[idx + ch] = mapped.to_f32

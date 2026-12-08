@@ -16,7 +16,7 @@ module Luster
       end
 
       def self.parse(content : String) : ParsedImport
-        sections = Hash(String, Hash(String, String)).new { |h, k| h[k] = {} of String => String }
+        sections = Hash(String, Hash(String, String)).new { |hash, key| hash[key] = {} of String => String }
         current = ""
 
         content.each_line do |raw_line|
@@ -39,30 +39,36 @@ module Luster
       end
 
       # Audits the `.import` file adjacent to `image_path` (if it exists) and returns issues.
-      def self.audit(image_path : String, info : ImageInfo) : Array(Checker::Issue)
-        issues = [] of Checker::Issue
+      def self.audit(image_path : String, info : ImageInfo) : Array(AuditIssue)
+        issues = [] of AuditIssue
         import_path = "#{image_path}.import"
         return issues unless File.file?(import_path)
 
-        parsed = parse(File.read(import_path))
+        content = begin
+          File.read(import_path)
+        rescue ex : File::Error
+          raise Error.new("Cannot read '#{import_path}': #{ex.message}")
+        end
+
+        parsed = parse(content)
         _, slot = PBR::Detector.classify(image_path)
         max_dim = Math.max(info.width, info.height)
 
         if slot.normal?
           if parsed.param("process/normal_map_invert_y") == "true"
-            issues << Checker::Issue.new(
+            issues << AuditIssue.new(
               path: import_path,
               rule: "godot4.normal_invert_y",
-              severity: "error",
+              severity: Severity::Error,
               message: "Normal map has process/normal_map_invert_y=true in .import (Godot 4 expects OpenGL Y+ normals)"
             )
           end
 
           if parsed.param("compress/normal_map") == "0"
-            issues << Checker::Issue.new(
+            issues << AuditIssue.new(
               path: import_path,
               rule: "godot4.normal_map_disabled",
-              severity: "error",
+              severity: Severity::Error,
               message: "Normal map has compress/normal_map=0 in .import (enable normal map compression)"
             )
           end
@@ -72,20 +78,20 @@ module Luster
           compress_mode = parsed.param("compress/mode")
           if compress_mode == "0" || compress_mode == "3"
             mode_label = compress_mode == "0" ? "Lossless" : "VRAM Uncompressed"
-            issues << Checker::Issue.new(
+            issues << AuditIssue.new(
               path: import_path,
               rule: "godot4.uncompressed_vram",
-              severity: "warning",
+              severity: Severity::Warning,
               message: "Large #{info.width}x#{info.height} texture uses compress/mode=#{compress_mode} (#{mode_label}) instead of VRAM Compressed"
             )
           end
         end
 
         if max_dim >= 256 && parsed.param("mipmaps/generate") == "false"
-          issues << Checker::Issue.new(
+          issues << AuditIssue.new(
             path: import_path,
             rule: "godot4.missing_mipmaps",
-            severity: "warning",
+            severity: Severity::Warning,
             message: "#{info.width}x#{info.height} texture has mipmaps/generate=false in .import"
           )
         end

@@ -42,20 +42,7 @@ module Luster
         i = 0
         while i < total
           idx = i * 4
-          nx = pix[idx] * 2.0_f32 - 1.0_f32
-          ny = pix[idx + 1] * 2.0_f32 - 1.0_f32
-          nz = pix[idx + 2] * 2.0_f32 - 1.0_f32
-          len = Math.sqrt(nx * nx + ny * ny + nz * nz)
-          if len < 1e-6_f32
-            nx = 0.0_f32
-            ny = 0.0_f32
-            nz = 1.0_f32
-          else
-            inv = 1.0_f32 / len
-            nx *= inv
-            ny *= inv
-            nz *= inv
-          end
+          nx, ny, nz = unpack_and_normalize(pix[idx], pix[idx + 1], pix[idx + 2])
           pix[idx] = nx * 0.5_f32 + 0.5_f32
           pix[idx + 1] = ny * 0.5_f32 + 0.5_f32
           pix[idx + 2] = nz * 0.5_f32 + 0.5_f32
@@ -78,7 +65,7 @@ module Luster
 
         (w * h).times do |i|
           idx = i * 4
-          heights[i] = 0.2126_f32 * src[idx] + 0.7152_f32 * src[idx + 1] + 0.0722_f32 * src[idx + 2]
+          heights[i] = ColorSpace.luma(src[idx], src[idx + 1], src[idx + 2])
         end
 
         out = Image.new(w, h, ColorSpace::Linear)
@@ -96,12 +83,12 @@ module Luster
             br = sample_height(heights, w, h, x + 1, y + 1, wrap)
 
             dx, dy = case filter
-                     when .sobel?
+                     in HeightFilter::Sobel
                        {
                          ((tr + 2.0_f32 * mr + br) - (tl + 2.0_f32 * ml + bl)) / 8.0_f32,
                          ((bl + 2.0_f32 * bm + br) - (tl + 2.0_f32 * tm + tr)) / 8.0_f32,
                        }
-                     else # Scharr
+                     in HeightFilter::Scharr
                        {
                          ((3.0_f32 * tr + 10.0_f32 * mr + 3.0_f32 * br) - (3.0_f32 * tl + 10.0_f32 * ml + 3.0_f32 * bl)) / 32.0_f32,
                          ((3.0_f32 * bl + 10.0_f32 * bm + 3.0_f32 * br) - (3.0_f32 * tl + 10.0_f32 * tm + 3.0_f32 * tr)) / 32.0_f32,
@@ -153,31 +140,8 @@ module Luster
         while i < total
           idx = i * 4
 
-          n1x = b_pix[idx] * 2.0_f32 - 1.0_f32
-          n1y = b_pix[idx + 1] * 2.0_f32 - 1.0_f32
-          n1z = b_pix[idx + 2] * 2.0_f32 - 1.0_f32
-          len1 = Math.sqrt(n1x * n1x + n1y * n1y + n1z * n1z)
-          if len1 < 1e-6_f32
-            n1x, n1y, n1z = 0.0_f32, 0.0_f32, 1.0_f32
-          else
-            inv1 = 1.0_f32 / len1
-            n1x *= inv1
-            n1y *= inv1
-            n1z *= inv1
-          end
-
-          n2x = (d_pix[idx] * 2.0_f32 - 1.0_f32) * strength
-          n2y = (d_pix[idx + 1] * 2.0_f32 - 1.0_f32) * strength
-          n2z = d_pix[idx + 2] * 2.0_f32 - 1.0_f32
-          len2 = Math.sqrt(n2x * n2x + n2y * n2y + n2z * n2z)
-          if len2 < 1e-6_f32
-            n2x, n2y, n2z = 0.0_f32, 0.0_f32, 1.0_f32
-          else
-            inv2 = 1.0_f32 / len2
-            n2x *= inv2
-            n2y *= inv2
-            n2z *= inv2
-          end
+          n1x, n1y, n1z = unpack_and_normalize(b_pix[idx], b_pix[idx + 1], b_pix[idx + 2])
+          n2x, n2y, n2z = unpack_and_normalize(d_pix[idx], d_pix[idx + 1], d_pix[idx + 2], xy_scale: strength)
 
           tx = n1x
           ty = n1y
@@ -214,6 +178,19 @@ module Luster
         end
 
         out
+      end
+
+      private def self.unpack_and_normalize(r : Float32, g : Float32, b : Float32, xy_scale : Float32 = 1.0_f32) : {Float32, Float32, Float32}
+        nx = (r * 2.0_f32 - 1.0_f32) * xy_scale
+        ny = (g * 2.0_f32 - 1.0_f32) * xy_scale
+        nz = b * 2.0_f32 - 1.0_f32
+        len = Math.sqrt(nx * nx + ny * ny + nz * nz)
+        if len < 1e-6_f32
+          {0.0_f32, 0.0_f32, 1.0_f32}
+        else
+          inv = 1.0_f32 / len
+          {nx * inv, ny * inv, nz * inv}
+        end
       end
 
       private def self.sample_height(heights : Slice(Float32), w : Int32, h : Int32, x : Int32, y : Int32, wrap : Bool) : Float32

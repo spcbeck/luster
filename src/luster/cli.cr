@@ -12,28 +12,28 @@ require "./cli/commands/sky"
 module Luster
   module CLI
     BANNER = <<-TEXT
-    luster #{Luster::VERSION} — Pure-Crystal PBR & game texture pipeline CLI
+      luster #{Luster::VERSION} — Pure-Crystal PBR & game texture pipeline CLI
 
-    Usage:
-      luster <command> [options]
+      Usage:
+        luster <command> [options]
 
-    Commands:
-      inspect   Inspect image metadata and estimated GPU VRAM usage
-      check     Lint textures against size, POT, VRAM, and Godot 4 .import budgets
-      pack      Channel-pack or swizzle maps (including --orm for Godot 4 / glTF 2.0)
-      normal    Flip Y, renormalize, convert height->normal, or RNM detail blend
-      resize    Linear-space separable resizing with normal-safe and bleed modes
-      bleed     Dilate RGB into transparent pixels to prevent dark fringe halos
-      cook      Batch-compile PBR texture sets (folder auto-detect or luster.yml)
-      mips      Generate linear-space mipmap chains, mip strips, or KTX2/DDS containers
-      sky       Convert equirectangular <-> cubemap/cross/strip, adjust HDR exposure/tonemap (alias: cube)
+      Commands:
+        inspect   Inspect image metadata and estimated GPU VRAM usage
+        check     Lint textures against size, POT, VRAM, and Godot 4 .import budgets
+        pack      Channel-pack or swizzle maps (including --orm for Godot 4 / glTF 2.0)
+        normal    Flip Y, renormalize, convert height->normal, or RNM detail blend
+        resize    Linear-space separable resizing with normal-safe and bleed modes
+        bleed     Dilate RGB into transparent pixels to prevent dark fringe halos
+        cook      Batch-compile PBR texture sets (folder auto-detect or luster.yml)
+        mips      Generate linear-space mipmap chains, mip strips, or KTX2/DDS containers
+        sky       Convert equirectangular <-> cubemap/cross/strip, adjust HDR exposure/tonemap (alias: cube)
 
-    Options:
-      -v, --version   Show version
-      -h, --help      Show help
+      Options:
+        -v, --version   Show version
+        -h, --help      Show help
 
-    Run 'luster <command> --help' for command-specific flags.
-    TEXT
+      Run 'luster <command> --help' for command-specific flags.
+      TEXT
 
     def self.run(args : Array(String), stdout : IO = STDOUT, stderr : IO = STDERR) : Int32
       if args.empty?
@@ -74,7 +74,7 @@ module Luster
         stderr.puts BANNER
         1
       end
-    rescue ex : OptionParser::Exception | Luster::Error | ArgumentError
+    rescue ex : OptionParser::Exception | Luster::Error | ArgumentError | File::Error
       stderr.puts "Error: #{ex.message}"
       1
     end

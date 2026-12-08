@@ -2,7 +2,7 @@
 
 A pure-Crystal PBR & game texture pipeline library and native CLI with first-class **Godot 4** and **glTF 2.0** support.
 
-## Features (v0.2)
+## Features (v0.3)
 
 - **Zero C dependencies** — single native binary built with Crystal and `naqvis/crimage`, plus pure-Crystal **TGA**, **Radiance HDR (`.hdr`)**, **KTX2** (with optional ZLIB supercompression), and **DX10 DDS** codecs.
 - **Linear-light `Float32` pipeline** — exact IEC 61966-2-1 sRGB ↔ Linear transfer math and IEEE 754 Float16/Float32 GPU formats prevent gamma darkening during resizing and mipmapping.
