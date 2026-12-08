@@ -154,4 +154,84 @@ describe Luster::Codec do
       Luster.encode(img, format: Luster::Format::TGA, bit_depth: 16)
     end
   end
+
+  it "inspects RIFF VP8, VP8L, and VP8X WebP headers without pixel decoding" do
+    # Lossy VP8 (1024x512 opaque)
+    vp8 = Bytes.new(30, 0_u8)
+    "RIFF".to_slice.copy_to(vp8[0, 4])
+    IO::ByteFormat::LittleEndian.encode(22_u32, vp8[4, 4])
+    "WEBP".to_slice.copy_to(vp8[8, 4])
+    "VP8 ".to_slice.copy_to(vp8[12, 4])
+    IO::ByteFormat::LittleEndian.encode(10_u32, vp8[16, 4])
+    vp8[23] = 0x9D_u8
+    vp8[24] = 0x01_u8
+    vp8[25] = 0x2A_u8
+    IO::ByteFormat::LittleEndian.encode(1024_u16, vp8[26, 2])
+    IO::ByteFormat::LittleEndian.encode(512_u16, vp8[28, 2])
+
+    vp8_info = Luster.inspect(vp8, filename: "lossy.webp")
+    vp8_info.format.should eq(Luster::Format::WebP)
+    vp8_info.width.should eq(1024)
+    vp8_info.height.should eq(512)
+    vp8_info.channels.should eq(3)
+    vp8_info.has_alpha?.should be_false
+
+    # Lossless VP8L (opaque 64x32 and alpha 128x64)
+    {false, true}.each do |alpha|
+      w = alpha ? 128_u32 : 64_u32
+      h = alpha ? 64_u32 : 32_u32
+      vp8l = Bytes.new(25, 0_u8)
+      "RIFF".to_slice.copy_to(vp8l[0, 4])
+      IO::ByteFormat::LittleEndian.encode(17_u32, vp8l[4, 4])
+      "WEBP".to_slice.copy_to(vp8l[8, 4])
+      "VP8L".to_slice.copy_to(vp8l[12, 4])
+      IO::ByteFormat::LittleEndian.encode(5_u32, vp8l[16, 4])
+      vp8l[20] = 0x2F_u8
+      bits = (w - 1_u32) | ((h - 1_u32) << 14) | (alpha ? (1_u32 << 28) : 0_u32)
+      IO::ByteFormat::LittleEndian.encode(bits, vp8l[21, 4])
+
+      info = Luster.inspect(vp8l)
+      info.format.should eq(Luster::Format::WebP)
+      info.width.should eq(w.to_i32)
+      info.height.should eq(h.to_i32)
+      info.has_alpha?.should eq(alpha)
+      info.channels.should eq(alpha ? 4 : 3)
+    end
+
+    # Extended VP8X (opaque 256x128 and alpha 512x256)
+    {false, true}.each do |alpha|
+      w_m1 = (alpha ? 512 : 256) - 1
+      h_m1 = (alpha ? 256 : 128) - 1
+      vp8x = Bytes.new(30, 0_u8)
+      "RIFF".to_slice.copy_to(vp8x[0, 4])
+      IO::ByteFormat::LittleEndian.encode(22_u32, vp8x[4, 4])
+      "WEBP".to_slice.copy_to(vp8x[8, 4])
+      "VP8X".to_slice.copy_to(vp8x[12, 4])
+      IO::ByteFormat::LittleEndian.encode(10_u32, vp8x[16, 4])
+      vp8x[20] = alpha ? 0x10_u8 : 0x00_u8
+      vp8x[24] = (w_m1 & 0xFF).to_u8
+      vp8x[25] = ((w_m1 >> 8) & 0xFF).to_u8
+      vp8x[26] = ((w_m1 >> 16) & 0xFF).to_u8
+      vp8x[27] = (h_m1 & 0xFF).to_u8
+      vp8x[28] = ((h_m1 >> 8) & 0xFF).to_u8
+      vp8x[29] = ((h_m1 >> 16) & 0xFF).to_u8
+
+      info = Luster.inspect(vp8x)
+      info.format.should eq(Luster::Format::WebP)
+      info.width.should eq(w_m1 + 1)
+      info.height.should eq(h_m1 + 1)
+      info.has_alpha?.should eq(alpha)
+      info.channels.should eq(alpha ? 4 : 3)
+    end
+
+    # Truncated and unsupported WebP raise FormatError
+    expect_raises(Luster::FormatError) do
+      Luster.inspect(vp8[0, 20], filename: "truncated.webp")
+    end
+    bad_chunk = vp8.dup
+    "JUNK".to_slice.copy_to(bad_chunk[12, 4])
+    expect_raises(Luster::FormatError) do
+      Luster.inspect(bad_chunk, filename: "bad.webp")
+    end
+  end
 end

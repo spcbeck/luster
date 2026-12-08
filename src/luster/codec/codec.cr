@@ -399,23 +399,51 @@ module Luster
     end
 
     private def self.inspect_webp(bytes : Bytes, file_size : Int64, filename : String?) : ImageInfo
-      cfg = CrImage::WEBP.read_config(IO::Memory.new(bytes))
-      has_alpha = cfg.color_model.name.includes?("RGBA")
+      if bytes.size < 20 || bytes[0, 4] != "RIFF".to_slice || bytes[8, 4] != "WEBP".to_slice
+        raise FormatError.new("Invalid WebP signature")
+      end
+
+      chunk = bytes[12, 4]
+      width = 0
+      height = 0
+      has_alpha = false
+
+      if chunk == "VP8 ".to_slice
+        if bytes.size < 30 || bytes[23] != 0x9D_u8 || bytes[24] != 0x01_u8 || bytes[25] != 0x2A_u8
+          raise FormatError.new("Invalid or truncated VP8 WebP header")
+        end
+        width = (IO::ByteFormat::LittleEndian.decode(UInt16, bytes[26, 2]) & 0x3FFF_u16).to_i32
+        height = (IO::ByteFormat::LittleEndian.decode(UInt16, bytes[28, 2]) & 0x3FFF_u16).to_i32
+      elsif chunk == "VP8L".to_slice
+        if bytes.size < 25 || bytes[20] != 0x2F_u8
+          raise FormatError.new("Invalid or truncated VP8L WebP header")
+        end
+        bits = IO::ByteFormat::LittleEndian.decode(UInt32, bytes[21, 4])
+        width = (bits & 0x3FFF_u32).to_i32 + 1
+        height = ((bits >> 14) & 0x3FFF_u32).to_i32 + 1
+        has_alpha = ((bits >> 28) & 1_u32) == 1_u32
+      elsif chunk == "VP8X".to_slice
+        raise FormatError.new("Truncated VP8X WebP header") if bytes.size < 30
+        has_alpha = (bytes[20] & 0x10_u8) != 0_u8
+        width = (bytes[24].to_i32 | (bytes[25].to_i32 << 8) | (bytes[26].to_i32 << 16)) + 1
+        height = (bytes[27].to_i32 | (bytes[28].to_i32 << 8) | (bytes[29].to_i32 << 16)) + 1
+      else
+        raise FormatError.new("Unsupported WebP chunk")
+      end
+
+      raise FormatError.new("Invalid WebP dimensions") if width <= 0 || height <= 0
       channels = has_alpha ? 4 : 3
+
       ImageInfo.new(
         format: Format::WebP,
-        width: cfg.width,
-        height: cfg.height,
+        width: width,
+        height: height,
         channels: channels,
         bit_depth: 8,
         has_alpha: has_alpha,
         file_size: file_size,
         path: filename
       )
-    rescue ex : Luster::Error
-      raise ex
-    rescue ex
-      raise FormatError.new("Failed to inspect WebP: #{ex.message}")
     end
   end
 end
