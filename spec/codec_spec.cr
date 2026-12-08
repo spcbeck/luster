@@ -118,4 +118,40 @@ describe Luster::Codec do
     bl_decoded.pixel(0, 0)[0].should be_close(1.0_f32, 1e-3_f32) # red at top-left
     bl_decoded.pixel(0, 1)[2].should be_close(1.0_f32, 1e-3_f32) # blue at bottom-left
   end
+
+  it "encodes and round-trips 16-bit PNGs with high precision and transparent RGB preservation" do
+    img = Luster::Image.new(2, 2, Luster::ColorSpace::Linear)
+    # Values between 8-bit steps (0.1234 * 255 = 31.467 -> 8-bit would lose > 1.8e-3)
+    img.set_pixel(0, 0, 0.1234_f32, 0.5678_f32, 0.9012_f32, 1.0_f32)
+    img.set_pixel(1, 0, 0.3456_f32, 0.7891_f32, 0.2345_f32, 0.0_f32)
+
+    bytes16 = Luster.encode(img, format: Luster::Format::PNG, bit_depth: 16)
+    info = Luster.inspect(bytes16)
+    info.format.should eq(Luster::Format::PNG)
+    info.bit_depth.should eq(16)
+
+    decoded = Luster.decode(bytes16, color_space: Luster::ColorSpace::Linear)
+    r0, g0, b0, a0 = decoded.pixel(0, 0)
+    r0.should be_close(0.1234_f32, 1e-4_f32)
+    g0.should be_close(0.5678_f32, 1e-4_f32)
+    b0.should be_close(0.9012_f32, 1e-4_f32)
+    a0.should be_close(1.0_f32, 1e-4_f32)
+
+    # Transparent pixel RGB preserved via NRGBA64
+    r1, g1, b1, a1 = decoded.pixel(1, 0)
+    r1.should be_close(0.3456_f32, 1e-4_f32)
+    g1.should be_close(0.7891_f32, 1e-4_f32)
+    b1.should be_close(0.2345_f32, 1e-4_f32)
+    a1.should eq(0.0_f32)
+
+    expect_raises(Luster::ValidationError) do
+      Luster.encode(img, format: Luster::Format::PNG, bit_depth: 12)
+    end
+    expect_raises(Luster::ValidationError) do
+      Luster.encode(img, format: Luster::Format::JPEG, bit_depth: 16)
+    end
+    expect_raises(Luster::ValidationError) do
+      Luster.encode(img, format: Luster::Format::TGA, bit_depth: 16)
+    end
+  end
 end

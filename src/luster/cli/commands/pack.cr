@@ -26,6 +26,7 @@ module Luster
           max_size : Int32? = nil
           explicit_format : Format? = nil
           quality = 90
+          bit_depth = 8
           strict = false
           show_help = false
 
@@ -56,6 +57,7 @@ module Luster
             end
             opt_parser.on("--format FMT", "Output format: png (default), webp, jpg, tga, hdr, ktx2, dds") { |v| explicit_format = Format.parse(v) }
             opt_parser.on("--quality Q", "JPEG quality 1-100 (default 90)") { |v| quality = v.to_i32 }
+            opt_parser.on("--bit-depth BITS", "PNG bit depth: 8 (default) or 16") { |v| bit_depth = v.to_i32 }
             opt_parser.on("--strict", "Error on mismatched input dimensions instead of resampling") { strict = true }
             opt_parser.on("-h", "--help", "Show help") { show_help = true }
           end
@@ -114,7 +116,7 @@ module Luster
 
           warnings.each { |w| stderr.puts "Warning: #{w}" }
           fmt = Formatters.resolve_output_format(out_file, explicit_format)
-          Luster.write(out_file, result, format: fmt, quality: quality)
+          Luster.write(out_file, result, format: fmt, quality: quality, bit_depth: bit_depth)
           stdout.puts "Wrote #{out_file} (#{result.width}x#{result.height}, #{fmt.label})"
           0
         end

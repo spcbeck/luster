@@ -76,6 +76,18 @@ module Luster
           @mip_levels : Array(Array(Image)),
         )
         end
+
+        def to_texture_container : TextureContainer
+          TextureContainer.new(
+            format: Format::DDS,
+            width: @width,
+            height: @height,
+            face_count: @face_count,
+            level_count: @level_count,
+            pixel_format: @pixel_format,
+            mip_levels: @mip_levels
+          )
+        end
       end
 
       def self.looks_like_dds?(bytes : Bytes) : Bool

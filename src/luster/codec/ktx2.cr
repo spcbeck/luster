@@ -105,6 +105,20 @@ module Luster
           @kvd : Hash(String, String) = {} of String => String,
         )
         end
+
+        def to_texture_container : TextureContainer
+          TextureContainer.new(
+            format: Format::KTX2,
+            width: @width,
+            height: @height,
+            face_count: @face_count,
+            level_count: @level_count,
+            pixel_format: @pixel_format,
+            mip_levels: @mip_levels,
+            supercompression: @supercompression,
+            kvd: @kvd
+          )
+        end
       end
 
       def self.looks_like_ktx2?(bytes : Bytes) : Bool

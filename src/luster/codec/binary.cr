@@ -82,6 +82,10 @@ module Luster
         (val.clamp(0.0_f32, 1.0_f32) * 255.0_f32).round.clamp(0.0_f32, 255.0_f32).to_u8
       end
 
+      def self.float_to_u16(val : Float32) : UInt16
+        (val.clamp(0.0_f32, 1.0_f32) * 65535.0_f32).round.clamp(0.0_f32, 65535.0_f32).to_u16
+      end
+
       def self.encode_rgba8(image : Image, out_buf : Bytes, srgb : Bool) : Nil
         total = image.width * image.height
         pix = image.pixels
@@ -103,6 +107,41 @@ module Luster
           out_buf[idx + 1] = float_to_u8(g)
           out_buf[idx + 2] = float_to_u8(b)
           out_buf[idx + 3] = float_to_u8(a)
+          i += 1
+        end
+      end
+
+      def self.encode_rgba16_be(image : Image, out_buf : Bytes, srgb : Bool) : Nil
+        total = image.width * image.height
+        pix = image.pixels
+        i = 0
+        while i < total
+          src = i * 4
+          dst = i * 8
+          r = pix[src].clamp(0.0_f32, 1.0_f32)
+          g = pix[src + 1].clamp(0.0_f32, 1.0_f32)
+          b = pix[src + 2].clamp(0.0_f32, 1.0_f32)
+          a = pix[src + 3].clamp(0.0_f32, 1.0_f32)
+
+          if srgb
+            r = ColorSpace.linear_to_srgb(r)
+            g = ColorSpace.linear_to_srgb(g)
+            b = ColorSpace.linear_to_srgb(b)
+          end
+
+          ru = float_to_u16(r)
+          gu = float_to_u16(g)
+          bu = float_to_u16(b)
+          au = float_to_u16(a)
+
+          out_buf[dst] = (ru >> 8).to_u8
+          out_buf[dst + 1] = (ru & 0xFF_u16).to_u8
+          out_buf[dst + 2] = (gu >> 8).to_u8
+          out_buf[dst + 3] = (gu & 0xFF_u16).to_u8
+          out_buf[dst + 4] = (bu >> 8).to_u8
+          out_buf[dst + 5] = (bu & 0xFF_u16).to_u8
+          out_buf[dst + 6] = (au >> 8).to_u8
+          out_buf[dst + 7] = (au & 0xFF_u16).to_u8
           i += 1
         end
       end

@@ -177,7 +177,14 @@ module Luster
       decode(bytes, color_space, format, filename)
     end
 
-    def self.encode(image : Image, io : IO, format : Format = Format::PNG, quality : Int32 = 90) : Nil
+    def self.encode(image : Image, io : IO, format : Format = Format::PNG, quality : Int32 = 90, bit_depth : Int32 = 8) : Nil
+      unless bit_depth == 8 || bit_depth == 16
+        raise ValidationError.new("Unsupported bit depth #{bit_depth} (expected 8 or 16)")
+      end
+      if bit_depth == 16 && !format.png?
+        raise ValidationError.new("16-bit encoding is only supported for PNG format (got #{format.label})")
+      end
+
       case format
       in Format::TGA
         TGA.encode(image, io)
@@ -188,13 +195,57 @@ module Luster
       in Format::DDS
         DDS.encode(image, io)
       in Format::PNG, Format::JPEG, Format::WebP
-        CrImageAdapter.encode(image, io, format, quality)
+        CrImageAdapter.encode(image, io, format, quality, bit_depth)
       end
     end
 
-    def self.encode(image : Image, format : Format = Format::PNG, quality : Int32 = 90) : Bytes
+    def self.encode(image : Image, format : Format = Format::PNG, quality : Int32 = 90, bit_depth : Int32 = 8) : Bytes
       io = IO::Memory.new
-      encode(image, io, format, quality)
+      encode(image, io, format, quality, bit_depth)
+      io.to_slice
+    end
+
+    def self.decode_container(bytes : Bytes, color_space : ColorSpace? = nil, format : Format? = nil, filename : String? = nil) : TextureContainer
+      fmt = format || Format.detect(bytes, filename)
+      case fmt
+      in Format::KTX2
+        KTX2.decode(bytes, color_space).to_texture_container
+      in Format::DDS
+        DDS.decode(bytes, color_space).to_texture_container
+      in Format::PNG, Format::JPEG, Format::WebP, Format::TGA, Format::HDR
+        raise FormatError.new("Format '#{fmt.label}' is not a GPU container format (expected ktx2 or dds)")
+      end
+    end
+
+    def self.decode_container(io : IO, color_space : ColorSpace? = nil, format : Format? = nil, filename : String? = nil) : TextureContainer
+      decode_container(io.getb_to_end, color_space, format, filename)
+    end
+
+    def self.encode_gpu_container(
+      mip_levels : Array(Array(Image)),
+      io : IO,
+      format : Format,
+      pixel_format : GPUPixelFormat? = nil,
+      supercompression : KTX2::Supercompression = KTX2::Supercompression::None,
+    ) : Nil
+      case format
+      in Format::KTX2
+        KTX2.encode(mip_levels, io, pixel_format: pixel_format, supercompression: supercompression)
+      in Format::DDS
+        DDS.encode(mip_levels, io, pixel_format: pixel_format)
+      in Format::PNG, Format::JPEG, Format::WebP, Format::TGA, Format::HDR
+        raise ValidationError.new("Format '#{format.label}' is not a GPU container format (expected ktx2 or dds)")
+      end
+    end
+
+    def self.encode_gpu_container(
+      mip_levels : Array(Array(Image)),
+      format : Format,
+      pixel_format : GPUPixelFormat? = nil,
+      supercompression : KTX2::Supercompression = KTX2::Supercompression::None,
+    ) : Bytes
+      io = IO::Memory.new
+      encode_gpu_container(mip_levels, io, format, pixel_format, supercompression)
       io.to_slice
     end
 

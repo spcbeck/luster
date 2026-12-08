@@ -10,6 +10,7 @@ module Luster
           color_space = ColorSpace::SRGB
           explicit_format : Format? = nil
           quality = 90
+          bit_depth = 8
           show_help = false
           positionals = [] of String
 
@@ -20,6 +21,7 @@ module Luster
             opt_parser.on("--color-space CS", "Input/output color space: srgb (default) or linear") { |v| color_space = ColorSpace.parse(v) }
             opt_parser.on("--format FMT", "Output format: png (default), webp, jpg, tga, hdr, ktx2, dds") { |v| explicit_format = Format.parse(v) }
             opt_parser.on("--quality Q", "JPEG quality 1-100 (default 90)") { |v| quality = v.to_i32 }
+            opt_parser.on("--bit-depth BITS", "PNG bit depth: 8 (default) or 16") { |v| bit_depth = v.to_i32 }
             opt_parser.on("-h", "--help", "Show help") { show_help = true }
             opt_parser.unknown_args do |remaining|
               positionals.concat(remaining)
@@ -48,7 +50,7 @@ module Luster
           img = Luster.read(positionals[0], color_space: color_space)
           result = Transforms::Bleed.call(img, radius: radius)
           fmt = Formatters.resolve_output_format(out_file, explicit_format)
-          Luster.write(out_file, result, format: fmt, quality: quality)
+          Luster.write(out_file, result, format: fmt, quality: quality, bit_depth: bit_depth)
           stdout.puts "Wrote #{out_file} (#{result.width}x#{result.height}, #{fmt.label})"
           0
         end

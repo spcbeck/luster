@@ -26,16 +26,26 @@ module Luster
         raise FormatError.new("Failed to decode #{format}: #{ex.message}")
       end
 
-      def self.encode(image : Image, io : IO, format : Format, quality : Int32 = 90) : Nil
-        nrgba = to_nrgba(image)
+      def self.encode(image : Image, io : IO, format : Format, quality : Int32 = 90, bit_depth : Int32 = 8) : Nil
+        unless bit_depth == 8 || bit_depth == 16
+          raise ValidationError.new("Unsupported bit depth #{bit_depth} (expected 8 or 16)")
+        end
+        if bit_depth == 16 && !format.png?
+          raise ValidationError.new("16-bit encoding is only supported for PNG format (got #{format.label})")
+        end
+
         case format
         when .png?
-          CrImage::PNG.write(io, nrgba)
+          if bit_depth == 16
+            CrImage::PNG.write(io, to_nrgba64(image))
+          else
+            CrImage::PNG.write(io, to_nrgba(image))
+          end
         when .jpeg?
           q = quality.clamp(1, 100)
-          CrImage::JPEG.write(io, nrgba, q)
+          CrImage::JPEG.write(io, to_nrgba(image), q)
         when .web_p?
-          CrImage::WEBP.write(io, nrgba)
+          CrImage::WEBP.write(io, to_nrgba(image))
         else
           raise FormatError.new("CrImage adapter does not handle #{format}")
         end
@@ -161,6 +171,12 @@ module Luster
         nrgba = CrImage.nrgba(image.width, image.height)
         Binary.encode_rgba8(image, nrgba.pix, image.color_space.srgb?)
         nrgba
+      end
+
+      def self.to_nrgba64(image : Image) : CrImage::NRGBA64
+        nrgba64 = CrImage.nrgba64(image.width, image.height)
+        Binary.encode_rgba16_be(image, nrgba64.pix, image.color_space.srgb?)
+        nrgba64
       end
     end
   end

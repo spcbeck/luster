@@ -157,4 +157,53 @@ describe "Pure-Crystal KTX2 and DDS GPU containers" do
     tga_bad[16] = 32_u8
     expect_raises(Luster::FormatError) { Luster::Codec::TGA.decode(tga_bad) }
   end
+
+  it "provides unified in-memory and file TextureContainer encode/decode APIs" do
+    img = Luster::Image.solid(8, 8, 0.25_f32, 0.5_f32, 0.75_f32, 1.0_f32, Luster::ColorSpace::Linear)
+    mips = Luster::Transforms::Mips.generate(img)
+
+    # 2D mip chain -> Bytes -> TextureContainer
+    ktx_bytes = Luster.encode_gpu_container(
+      mips,
+      format: Luster::Format::KTX2,
+      pixel_format: Luster::GPUPixelFormat::RGBA8Unorm,
+      supercompression: Luster::Codec::KTX2::Supercompression::Zlib
+    )
+    ktx_container = Luster.decode_container(ktx_bytes)
+    ktx_container.format.should eq(Luster::Format::KTX2)
+    ktx_container.cubemap?.should be_false
+    ktx_container.level_count.should eq(4)
+    ktx_container.supercompression.should eq(Luster::Codec::KTX2::Supercompression::Zlib)
+    ktx_container.base_image.width.should eq(8)
+    ktx_container.mip_chain.size.should eq(4)
+    ktx_container.mip_chain[3].width.should eq(1)
+
+    # Cubemap -> IO -> TextureContainer
+    faces = Array(Luster::Image).new(6) do |face_idx|
+      Luster::Image.solid(4, 4, (face_idx + 1) * 0.1_f32, 0.5_f32, 0.2_f32, 1.0_f32, Luster::ColorSpace::Linear)
+    end
+    cmap = Luster::Cubemap.new(faces)
+    dds_io = IO::Memory.new
+    Luster.encode_gpu_container(cmap, dds_io, format: Luster::Format::DDS)
+    dds_io.rewind
+    dds_container = Luster.decode_container(dds_io)
+    dds_container.format.should eq(Luster::Format::DDS)
+    dds_container.cubemap?.should be_true
+    dds_container.face_count.should eq(6)
+    extracted_cube = dds_container.cubemap
+    extracted_cube[3].pixel(1, 1)[0].should be_close(0.4_f32, 0.02_f32)
+
+    # Disk write + read_container
+    SpecFixtures.with_temp_dir do |dir|
+      out_path = File.join(dir, "cube.ktx2")
+      Luster.write_gpu_container(out_path, cmap, format: Luster::Format::KTX2)
+      read_back = Luster.read_container(out_path)
+      read_back.cubemap?.should be_true
+      read_back.face_count.should eq(6)
+    end
+
+    # Calling decode_container on PNG bytes raises FormatError
+    png_bytes = Luster.encode(img, format: Luster::Format::PNG)
+    expect_raises(Luster::FormatError) { Luster.decode_container(png_bytes) }
+  end
 end

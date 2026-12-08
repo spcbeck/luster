@@ -194,6 +194,27 @@ describe "luster CLI integration" do
       err_code = Luster::CLI.run(["bleed", File.join(sub_dir, "crate_albedo.png"), "-o", File.join(blocker, "out.png")], stdout, stderr)
       err_code.should eq(1)
       stderr.to_s.should start_with("Error:")
+
+      # CLI cook with --format ktx2 --mips --supercompression zlib
+      ktx_out = File.join(dir, "ktx_out")
+      stdout.clear
+      stderr.clear
+      ktx_code = Luster::CLI.run(["cook", sub_dir, "-o", ktx_out, "--format", "ktx2", "--mips", "--supercompression", "zlib"], stdout, stderr)
+      ktx_code.should eq(0)
+      ktx_info = Luster.inspect_file(File.join(ktx_out, "crate_albedo.ktx2"))
+      ktx_info.format.should eq(Luster::Format::KTX2)
+      ktx_info.mip_levels.should eq(5)
+      ktx_info.supercompression.should eq("zlib")
+
+      # CLI normal with --from-height --bit-depth 16
+      height_in = File.join(dir, "height.png")
+      nrm16_out = File.join(dir, "normal16.png")
+      Luster.write(height_in, SpecFixtures.height_ramp(8, 8), bit_depth: 16)
+      stdout.clear
+      stderr.clear
+      nrm_code = Luster::CLI.run(["normal", height_in, "--from-height", "--bit-depth", "16", "-o", nrm16_out], stdout, stderr)
+      nrm_code.should eq(0)
+      Luster.inspect_file(nrm16_out).bit_depth.should eq(16)
     end
   end
 end

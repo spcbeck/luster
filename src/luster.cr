@@ -5,6 +5,7 @@ require "./luster/audit_issue"
 require "./luster/image"
 require "./luster/cubemap"
 require "./luster/codec/codec"
+require "./luster/texture_container"
 require "./luster/transforms/bleed"
 require "./luster/transforms/normal"
 require "./luster/transforms/resize"
@@ -35,14 +36,32 @@ module Luster
     Codec.decode(io, color_space, format, filename)
   end
 
+  # Decodes raw KTX2/DDS container bytes into a `Luster::TextureContainer` preserving all mips and faces.
+  def self.decode_container(bytes : Bytes, color_space : ColorSpace? = nil, format : Format? = nil, filename : String? = nil) : TextureContainer
+    Codec.decode_container(bytes, color_space, format, filename)
+  end
+
+  # Decodes a KTX2/DDS `IO` stream into a `Luster::TextureContainer` preserving all mips and faces.
+  def self.decode_container(io : IO, color_space : ColorSpace? = nil, format : Format? = nil, filename : String? = nil) : TextureContainer
+    Codec.decode_container(io, color_space, format, filename)
+  end
+
+  # Reads and decodes a KTX2/DDS container file from disk.
+  def self.read_container(path : String, color_space : ColorSpace? = nil) : TextureContainer
+    bytes = File.read(path).to_slice
+    Codec.decode_container(bytes, color_space, nil, path)
+  rescue ex : File::Error
+    raise Error.new("Cannot read '#{path}': #{ex.message}")
+  end
+
   # Encodes a `Luster::Image` into raw image `Bytes`.
-  def self.encode(image : Image, format : Format = Format::PNG, quality : Int32 = 90) : Bytes
-    Codec.encode(image, format, quality)
+  def self.encode(image : Image, format : Format = Format::PNG, quality : Int32 = 90, bit_depth : Int32 = 8) : Bytes
+    Codec.encode(image, format, quality, bit_depth)
   end
 
   # Encodes a `Luster::Image` directly to an `IO` stream.
-  def self.encode(image : Image, io : IO, format : Format = Format::PNG, quality : Int32 = 90) : Nil
-    Codec.encode(image, io, format, quality)
+  def self.encode(image : Image, io : IO, format : Format = Format::PNG, quality : Int32 = 90, bit_depth : Int32 = 8) : Nil
+    Codec.encode(image, io, format, quality, bit_depth)
   end
 
   # Reads and decodes an image file from disk.
@@ -54,15 +73,78 @@ module Luster
   end
 
   # Encodes and writes an image to disk, creating parent directories if needed.
-  def self.write(path : String, image : Image, format : Format? = nil, quality : Int32 = 90) : Nil
+  def self.write(path : String, image : Image, format : Format? = nil, quality : Int32 = 90, bit_depth : Int32 = 8) : Nil
     fmt = format || Format.from_extension(path)
     dir = File.dirname(path)
     Luster.mkdir_p(dir)
     File.open(path, "wb") do |file|
-      Codec.encode(image, file, fmt, quality)
+      Codec.encode(image, file, fmt, quality, bit_depth)
     end
   rescue ex : File::Error
     raise Error.new("Cannot write '#{path}': #{ex.message}")
+  end
+
+  # Encodes a `[level][face]` mip/cubemap container directly to an `IO` stream as KTX2 or DDS.
+  def self.encode_gpu_container(
+    mip_levels : Array(Array(Image)),
+    io : IO,
+    format : Format,
+    pixel_format : GPUPixelFormat? = nil,
+    supercompression : Codec::KTX2::Supercompression = Codec::KTX2::Supercompression::None,
+  ) : Nil
+    Codec.encode_gpu_container(mip_levels, io, format, pixel_format, supercompression)
+  end
+
+  # Encodes a 2D mipmap chain into an `IO` stream as KTX2 or DDS.
+  def self.encode_gpu_container(
+    mips : Array(Image),
+    io : IO,
+    format : Format,
+    pixel_format : GPUPixelFormat? = nil,
+    supercompression : Codec::KTX2::Supercompression = Codec::KTX2::Supercompression::None,
+  ) : Nil
+    Codec.encode_gpu_container(mips.map { |lvl| [lvl] }, io, format, pixel_format, supercompression)
+  end
+
+  # Encodes a 6-face `Cubemap` into an `IO` stream as KTX2 or DDS.
+  def self.encode_gpu_container(
+    cubemap : Cubemap,
+    io : IO,
+    format : Format,
+    pixel_format : GPUPixelFormat? = nil,
+    supercompression : Codec::KTX2::Supercompression = Codec::KTX2::Supercompression::None,
+  ) : Nil
+    Codec.encode_gpu_container([cubemap.faces], io, format, pixel_format, supercompression)
+  end
+
+  # Encodes a `[level][face]` mip/cubemap container into raw `Bytes` as KTX2 or DDS.
+  def self.encode_gpu_container(
+    mip_levels : Array(Array(Image)),
+    format : Format,
+    pixel_format : GPUPixelFormat? = nil,
+    supercompression : Codec::KTX2::Supercompression = Codec::KTX2::Supercompression::None,
+  ) : Bytes
+    Codec.encode_gpu_container(mip_levels, format, pixel_format, supercompression)
+  end
+
+  # Encodes a 2D mipmap chain into raw `Bytes` as KTX2 or DDS.
+  def self.encode_gpu_container(
+    mips : Array(Image),
+    format : Format,
+    pixel_format : GPUPixelFormat? = nil,
+    supercompression : Codec::KTX2::Supercompression = Codec::KTX2::Supercompression::None,
+  ) : Bytes
+    Codec.encode_gpu_container(mips.map { |lvl| [lvl] }, format, pixel_format, supercompression)
+  end
+
+  # Encodes a 6-face `Cubemap` into raw `Bytes` as KTX2 or DDS.
+  def self.encode_gpu_container(
+    cubemap : Cubemap,
+    format : Format,
+    pixel_format : GPUPixelFormat? = nil,
+    supercompression : Codec::KTX2::Supercompression = Codec::KTX2::Supercompression::None,
+  ) : Bytes
+    Codec.encode_gpu_container([cubemap.faces], format, pixel_format, supercompression)
   end
 
   # Encodes and writes a `[level][face]` mip/cubemap container to disk as KTX2 or DDS.
@@ -76,17 +158,32 @@ module Luster
     raise ValidationError.new("Format '#{format.label}' is not a GPU container format (expected ktx2 or dds)") unless format.gpu_container?
     Luster.mkdir_p(File.dirname(path))
     File.open(path, "wb") do |file|
-      case format
-      when .ktx2?
-        Codec::KTX2.encode(mip_levels, file, pixel_format: pixel_format, supercompression: supercompression)
-      when .dds?
-        Codec::DDS.encode(mip_levels, file, pixel_format: pixel_format)
-      else
-        raise ValidationError.new("Format '#{format.label}' is not a GPU container format")
-      end
+      Codec.encode_gpu_container(mip_levels, file, format: format, pixel_format: pixel_format, supercompression: supercompression)
     end
   rescue ex : File::Error
     raise Error.new("Cannot write '#{path}': #{ex.message}")
+  end
+
+  # Encodes and writes a 2D mipmap chain to disk as KTX2 or DDS.
+  def self.write_gpu_container(
+    path : String,
+    mips : Array(Image),
+    format : Format,
+    pixel_format : GPUPixelFormat? = nil,
+    supercompression : Codec::KTX2::Supercompression = Codec::KTX2::Supercompression::None,
+  ) : Nil
+    write_gpu_container(path, mips.map { |lvl| [lvl] }, format, pixel_format, supercompression)
+  end
+
+  # Encodes and writes a 6-face `Cubemap` to disk as KTX2 or DDS.
+  def self.write_gpu_container(
+    path : String,
+    cubemap : Cubemap,
+    format : Format,
+    pixel_format : GPUPixelFormat? = nil,
+    supercompression : Codec::KTX2::Supercompression = Codec::KTX2::Supercompression::None,
+  ) : Nil
+    write_gpu_container(path, [cubemap.faces], format, pixel_format, supercompression)
   end
 
   # Inspects image metadata from raw bytes without decoding pixel buffers.

@@ -268,6 +268,9 @@ describe "PBR detection, Godot 4 emitters, import auditor, and manifest cooking"
         {"defaults:\n  format: bmp", "invalid format"},
         {"defaults:\n  filter: gaussian", "invalid filter"},
         {"defaults:\n  normal_convention: maya", "invalid normal_convention"},
+        {"defaults:\n  pixel_format: bc7", "invalid pixel_format"},
+        {"defaults:\n  supercompression: lz4", "invalid supercompression"},
+        {"defaults:\n  bit_depth: 12", "invalid bit_depth"},
       ]
 
       cases.each_with_index do |(snippet, _label), idx|
@@ -285,6 +288,70 @@ describe "PBR detection, Godot 4 emitters, import auditor, and manifest cooking"
           Luster::PBR::Manifest.load(path)
         end
       end
+    end
+  end
+
+  it "cooks mipmapped KTX2 PBR sets via manifest and invalidates cache on mips/bit_depth changes" do
+    SpecFixtures.with_temp_dir do |dir|
+      raw_dir = File.join(dir, "raw")
+      out_dir = File.join(dir, "cooked")
+      Dir.mkdir_p(raw_dir)
+
+      Luster.write(File.join(raw_dir, "hull_albedo.png"), Luster::Image.solid(16, 16, 0.7_f32, 0.5_f32, 0.3_f32))
+      Luster.write(File.join(raw_dir, "hull_normal.png"), SpecFixtures.normal_field(16, 16, 0.2_f32, -0.3_f32, 0.9_f32))
+      Luster.write(File.join(raw_dir, "hull_roughness.png"), Luster::Image.solid(16, 16, 0.4_f32, 0.4_f32, 0.4_f32, 1.0_f32, Luster::ColorSpace::Linear))
+
+      manifest_path = File.join(dir, "luster.yml")
+      File.write(manifest_path, <<-YAML)
+        version: 1
+        defaults:
+          format: ktx2
+          mips: true
+          supercompression: zlib
+        sets:
+          - name: hull
+            source: raw
+            output: cooked
+        YAML
+
+      manifest = Luster::PBR::Manifest.load(manifest_path)
+      first = manifest.execute(manifest_path)
+      first[0].skipped?.should be_false
+
+      albedo_ktx = File.join(out_dir, "hull_albedo.ktx2")
+      normal_ktx = File.join(out_dir, "hull_normal.ktx2")
+      orm_ktx = File.join(out_dir, "hull_orm.ktx2")
+
+      Luster.inspect_file(albedo_ktx).mip_levels.should eq(5)
+      Luster.inspect_file(albedo_ktx).supercompression.should eq("zlib")
+
+      normal_container = Luster.read_container(normal_ktx)
+      normal_container.level_count.should eq(5)
+      normal_container.mip_chain.each do |lvl|
+        r_val, g_val, b_val, _ = lvl.pixel(0, 0)
+        nx = r_val * 2.0_f32 - 1.0_f32
+        ny = g_val * 2.0_f32 - 1.0_f32
+        nz = b_val * 2.0_f32 - 1.0_f32
+        Math.sqrt(nx * nx + ny * ny + nz * nz).should be_close(1.0_f32, 1e-2_f32)
+      end
+
+      Luster.inspect_file(orm_ktx).mip_levels.should eq(5)
+
+      # Second run hits cache
+      second = manifest.execute(manifest_path)
+      second[0].skipped?.should be_true
+
+      # Overriding mips: false invalidates cache
+      third = manifest.execute(manifest_path, override_mips: false)
+      third[0].skipped?.should be_false
+      Luster.inspect_file(albedo_ktx).mip_levels.should eq(1)
+
+      # Changing bit_depth on PNG cook invalidates cache
+      fourth = manifest.execute(manifest_path, override_format: Luster::Format::PNG, override_mips: false, override_bit_depth: 8)
+      fourth[0].skipped?.should be_false
+      fifth = manifest.execute(manifest_path, override_format: Luster::Format::PNG, override_mips: false, override_bit_depth: 16)
+      fifth[0].skipped?.should be_false
+      Luster.inspect_file(File.join(out_dir, "hull_normal.png")).bit_depth.should eq(16)
     end
   end
 

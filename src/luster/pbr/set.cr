@@ -31,6 +31,10 @@ module Luster
       property? strict : Bool
       property? force : Bool
       property jobs : Int32
+      property? mips : Bool
+      property pixel_format : GPUPixelFormat?
+      property supercompression : Codec::KTX2::Supercompression
+      property bit_depth : Int32
 
       def initialize(
         @output_dir : String = ".",
@@ -47,6 +51,10 @@ module Luster
         @strict : Bool = false,
         @force : Bool = false,
         @jobs : Int32 = 4,
+        @mips : Bool = false,
+        @pixel_format : GPUPixelFormat? = nil,
+        @supercompression : Codec::KTX2::Supercompression = Codec::KTX2::Supercompression::None,
+        @bit_depth : Int32 = 8,
       )
       end
 
@@ -63,6 +71,10 @@ module Luster
           io << "|radius=" << @bleed_radius
           io << "|emit=" << @emit_material
           io << "|strict=" << @strict
+          io << "|mips=" << @mips
+          io << "|pixel_format=" << (@pixel_format.try(&.label) || "")
+          io << "|supercompression=" << @supercompression.label
+          io << "|bit_depth=" << @bit_depth
         end
       end
     end
@@ -108,6 +120,10 @@ module Luster
         warnings = [] of String
         outputs = [] of String
 
+        if options.mips? && !options.format.gpu_container?
+          warnings << "Ignoring mips option for '#{set.name}' (format '#{options.format.label}' is not a GPU container; use ktx2 or dds)"
+        end
+
         albedo_out : String? = nil
         orm_out : String? = nil
         normal_out : String? = nil
@@ -123,7 +139,7 @@ module Luster
             bleed_radius: options.bleed_radius
           )
           out_path = File.join(options.output_dir, "#{set.name}_albedo#{ext}")
-          Luster.write(out_path, processed, format: options.format, quality: options.quality)
+          write_cooked_texture(out_path, processed, options)
           albedo_out = out_path
           outputs << out_path
         end
@@ -141,14 +157,14 @@ module Luster
                       pack_orm_from_set(set, options, warnings)
                     end
           out_path = File.join(options.output_dir, "#{set.name}_orm#{ext}")
-          Luster.write(out_path, orm_img, format: options.format, quality: options.quality)
+          write_cooked_texture(out_path, orm_img, options)
           orm_out = out_path
           outputs << out_path
         end
 
         if normal_img = build_normal(set, options)
           out_path = File.join(options.output_dir, "#{set.name}_normal#{ext}")
-          Luster.write(out_path, normal_img, format: options.format, quality: options.quality)
+          write_cooked_texture(out_path, normal_img, options, normal_map: true)
           normal_out = out_path
           outputs << out_path
         end
@@ -157,7 +173,7 @@ module Luster
           img = Luster.read(emissive_path, color_space: ColorSpace::SRGB)
           processed = Transforms::Resize.call(img, max_size: options.max_size, filter: options.filter)
           out_path = File.join(options.output_dir, "#{set.name}_emissive#{ext}")
-          Luster.write(out_path, processed, format: options.format, quality: options.quality)
+          write_cooked_texture(out_path, processed, options)
           emissive_out = out_path
           outputs << out_path
         end
@@ -222,6 +238,25 @@ module Luster
         end
 
         nil
+      end
+
+      private def self.write_cooked_texture(path : String, image : Image, options : CookOptions, normal_map : Bool = false) : Nil
+        if options.format.gpu_container?
+          levels = if options.mips?
+                     Transforms::Mips.generate(image, filter: options.filter, normal_map: normal_map).map { |lvl| [lvl] }
+                   else
+                     [[image]]
+                   end
+          Luster.write_gpu_container(
+            path,
+            levels,
+            format: options.format,
+            pixel_format: options.pixel_format,
+            supercompression: options.supercompression
+          )
+        else
+          Luster.write(path, image, format: options.format, quality: options.quality, bit_depth: options.bit_depth)
+        end
       end
     end
   end

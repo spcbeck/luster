@@ -18,6 +18,10 @@ module Luster
         getter bleed_radius : Int32?
         getter? emit_material : Bool?
         getter? strict : Bool?
+        getter? mips : Bool?
+        getter pixel_format : String?
+        getter supercompression : String?
+        getter bit_depth : Int32?
 
         def validate_options!(context : String) : Nil
           if ms = max_size
@@ -37,6 +41,15 @@ module Luster
           end
           if br = bleed_radius
             raise ValidationError.new("#{context}: bleed_radius must be >= 0 (got #{br})") if br < 0
+          end
+          if pf = pixel_format
+            GPUPixelFormat.parse(pf)
+          end
+          if sc = supercompression
+            Codec::KTX2::Supercompression.parse(sc)
+          end
+          if bd = bit_depth
+            raise ValidationError.new("#{context}: bit_depth must be 8 or 16 (got #{bd})") unless bd == 8 || bd == 16
           end
         end
       end
@@ -108,6 +121,10 @@ module Luster
         override_bleed_radius : Int32? = nil,
         override_emit_material : Bool? = nil,
         override_strict : Bool? = nil,
+        override_mips : Bool? = nil,
+        override_pixel_format : GPUPixelFormat? = nil,
+        override_supercompression : Codec::KTX2::Supercompression? = nil,
+        override_bit_depth : Int32? = nil,
       ) : Array(CookResult)
         base_dir = File.dirname(File.expand_path(manifest_path))
         cache_path = File.join(base_dir, ".luster-cache.json")
@@ -136,6 +153,10 @@ module Luster
             override_bleed_radius: override_bleed_radius,
             override_emit_material: override_emit_material,
             override_strict: override_strict,
+            override_mips: override_mips,
+            override_pixel_format: override_pixel_format,
+            override_supercompression: override_supercompression,
+            override_bit_depth: override_bit_depth,
             force: force,
             jobs: jobs
           )
@@ -188,6 +209,10 @@ module Luster
         override_bleed_radius : Int32?,
         override_emit_material : Bool?,
         override_strict : Bool?,
+        override_mips : Bool?,
+        override_pixel_format : GPUPixelFormat?,
+        override_supercompression : Codec::KTX2::Supercompression?,
+        override_bit_depth : Int32?,
         force : Bool,
         jobs : Int32,
       ) : CookOptions
@@ -200,6 +225,12 @@ module Luster
 
         norm_str = entry.normal_convention || d.try(&.normal_convention)
         norm = override_normal_convention || (norm_str ? NormalConvention.parse(norm_str) : NormalConvention::Auto)
+
+        pf_str = entry.pixel_format || d.try(&.pixel_format)
+        pixel_format = override_pixel_format || (pf_str ? GPUPixelFormat.parse(pf_str) : nil)
+
+        sc_str = entry.supercompression || d.try(&.supercompression)
+        supercompression = override_supercompression || (sc_str ? Codec::KTX2::Supercompression.parse(sc_str) : Codec::KTX2::Supercompression::None)
 
         CookOptions.new(
           output_dir: out_dir,
@@ -215,7 +246,11 @@ module Luster
           emit_material: coalesce_bool(override_emit_material, entry.emit_material?, d.try(&.emit_material?), default: true),
           strict: coalesce_bool(override_strict, entry.strict?, d.try(&.strict?), default: false),
           force: force,
-          jobs: jobs
+          jobs: jobs,
+          mips: coalesce_bool(override_mips, entry.mips?, d.try(&.mips?), default: false),
+          pixel_format: pixel_format,
+          supercompression: supercompression,
+          bit_depth: override_bit_depth || entry.bit_depth || d.try(&.bit_depth) || 8
         )
       end
 

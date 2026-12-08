@@ -17,6 +17,10 @@ module Luster
           bleed_radius : Int32? = nil
           emit_material : Bool? = nil
           strict : Bool? = nil
+          mips : Bool? = nil
+          pixel_format : GPUPixelFormat? = nil
+          supercompression : Codec::KTX2::Supercompression? = nil
+          bit_depth : Int32? = nil
           recursive = false
           force = false
           jobs = 4
@@ -38,6 +42,10 @@ module Luster
             opt_parser.on("--bleed-radius PX", "Alpha-edge bleed radius (default 8)") { |v| bleed_radius = v.to_i32 }
             opt_parser.on("--no-material", "Skip emitting Godot .tres material files") { emit_material = false }
             opt_parser.on("--strict", "Error on mismatched PBR channel dimensions") { strict = true }
+            opt_parser.on("--mips", "Generate mipmap chains when outputting KTX2 or DDS containers") { mips = true }
+            opt_parser.on("--pixel-format FMT", "GPU container pixel format: rgba8, rgba8_srgb, rgba16f, rgba32f") { |v| pixel_format = GPUPixelFormat.parse(v) }
+            opt_parser.on("--supercompression MODE", "KTX2 supercompression: none (default) or zlib") { |v| supercompression = Codec::KTX2::Supercompression.parse(v) }
+            opt_parser.on("--bit-depth BITS", "PNG bit depth: 8 (default) or 16") { |v| bit_depth = v.to_i32 }
             opt_parser.on("--force", "Ignore incremental build cache and recook all sets") { force = true }
             opt_parser.on("--jobs N", "Number of concurrent fiber workers (default 4)") { |v| jobs = Math.max(1, v.to_i32) }
             opt_parser.on("-h", "--help", "Show help") { show_help = true }
@@ -74,7 +82,11 @@ module Luster
                         override_bleed: bleed,
                         override_bleed_radius: bleed_radius,
                         override_emit_material: emit_material,
-                        override_strict: strict
+                        override_strict: strict,
+                        override_mips: mips,
+                        override_pixel_format: pixel_format,
+                        override_supercompression: supercompression,
+                        override_bit_depth: bit_depth
                       )
                     elsif Dir.exists?(source)
                       out_dir = output_dir
@@ -91,6 +103,10 @@ module Luster
                       resolved_bleed_radius = bleed_radius
                       resolved_emit = emit_material
                       resolved_strict = strict
+                      resolved_mips = mips
+                      resolved_pf = pixel_format
+                      resolved_sc = supercompression
+                      resolved_bit_depth = bit_depth
                       options = PBR::CookOptions.new(
                         output_dir: out_dir,
                         target: target,
@@ -105,7 +121,11 @@ module Luster
                         emit_material: resolved_emit.nil? ? true : resolved_emit,
                         strict: resolved_strict.nil? ? false : resolved_strict,
                         force: force,
-                        jobs: jobs
+                        jobs: jobs,
+                        mips: resolved_mips.nil? ? false : resolved_mips,
+                        pixel_format: resolved_pf,
+                        supercompression: resolved_sc.nil? ? Codec::KTX2::Supercompression::None : resolved_sc,
+                        bit_depth: resolved_bit_depth.nil? ? 8 : resolved_bit_depth
                       )
                       PBR::Runner.cook_directory(source, options, recursive: recursive)
                     else
