@@ -416,4 +416,76 @@ describe "PBR detection, Godot 4 emitters, import auditor, and manifest cooking"
       end
     end
   end
+
+  it "adapts pixel_format per slot color_space and avoids false-positive Godot import warnings on HDR, cubemap, mipmapped KTX2, and 16-bit PNG" do
+    SpecFixtures.with_temp_dir do |dir|
+      raw_dir = File.join(dir, "raw")
+      out_dir = File.join(dir, "out")
+      Dir.mkdir_p(raw_dir)
+
+      Luster.write(File.join(raw_dir, "hull_albedo.png"), Luster::Image.solid(4, 4, 0.5_f32, 0.5_f32, 0.5_f32, 1.0_f32, Luster::ColorSpace::SRGB))
+      Luster.write(File.join(raw_dir, "hull_normal.png"), SpecFixtures.normal_field(4, 4, 0.0_f32, 0.0_f32, 1.0_f32))
+
+      set = Luster::PBR::Detector.discover_sets(raw_dir)[0]
+      opts = Luster::PBR::CookOptions.new(
+        output_dir: out_dir,
+        format: Luster::Format::KTX2,
+        pixel_format: Luster::GPUPixelFormat::RGBA8SRGB,
+        emit_material: false
+      )
+      Luster::PBR::Cooker.cook_set(set, opts)
+
+      Luster.read_container(File.join(out_dir, "hull_albedo.ktx2")).pixel_format.should eq(Luster::GPUPixelFormat::RGBA8SRGB)
+      Luster.read_container(File.join(out_dir, "hull_normal.ktx2")).pixel_format.should eq(Luster::GPUPixelFormat::RGBA8Unorm)
+
+      # Pre-mipmapped 512x512 KTX2 and 16-bit 512x512 PNG and HDR skybox should not trigger uncompressed_vram / missing_mipmaps
+      ktx_path = File.join(out_dir, "premip.ktx2")
+      ktx_info = Luster::ImageInfo.new(
+        format: Luster::Format::KTX2,
+        width: 512,
+        height: 512,
+        channels: 4,
+        bit_depth: 8,
+        has_alpha: true,
+        file_size: 1024_i64,
+        path: ktx_path,
+        mip_levels: 10
+      )
+      File.write(ktx_path, "stub")
+      File.write("#{ktx_path}.import", "[params]\ncompress/mode=2\nmipmaps/generate=false\n")
+      Luster::Godot::ImportAuditor.audit(ktx_path, ktx_info).should be_empty
+
+      png16_path = File.join(out_dir, "height16.png")
+      png16_info = Luster::ImageInfo.new(
+        format: Luster::Format::PNG,
+        width: 512,
+        height: 512,
+        channels: 4,
+        bit_depth: 16,
+        has_alpha: false,
+        file_size: 1024_i64,
+        path: png16_path,
+        mip_levels: 1
+      )
+      File.write(png16_path, "stub")
+      File.write("#{png16_path}.import", "[params]\ncompress/mode=0\nmipmaps/generate=true\n")
+      Luster::Godot::ImportAuditor.audit(png16_path, png16_info).should be_empty
+
+      hdr_path = File.join(out_dir, "sky.hdr")
+      hdr_info = Luster::ImageInfo.new(
+        format: Luster::Format::HDR,
+        width: 1024,
+        height: 512,
+        channels: 3,
+        bit_depth: 32,
+        has_alpha: false,
+        file_size: 4096_i64,
+        path: hdr_path,
+        mip_levels: 1
+      )
+      File.write(hdr_path, "stub")
+      File.write("#{hdr_path}.import", "[params]\ncompress/mode=0\nmipmaps/generate=false\n")
+      Luster::Godot::ImportAuditor.audit(hdr_path, hdr_info).should be_empty
+    end
+  end
 end

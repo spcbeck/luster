@@ -113,7 +113,8 @@ module Luster
 
         out_img = Image.new(cols * s, rows * s, cs)
         placements.each do |col, row, face_idx|
-          blit_face(cubemap[face_idx], out_img, col * s, row * s)
+          rotate_180 = resolved.vertical? && face_idx == 5
+          blit_face(cubemap[face_idx], out_img, col * s, row * s, rotate_180: rotate_180)
         end
         out_img
       end
@@ -130,7 +131,8 @@ module Luster
         s = image.width // cols
         faces = Array(Image?).new(6, nil)
         placements.each do |col, row, face_idx|
-          faces[face_idx] = extract_face(image, col * s, row * s, s)
+          rotate_180 = resolved.vertical? && face_idx == 5
+          faces[face_idx] = extract_face(image, col * s, row * s, s, rotate_180: rotate_180)
         end
 
         Cubemap.new(faces.compact)
@@ -350,7 +352,7 @@ module Luster
         }
       end
 
-      private def self.blit_face(src : Image, dst : Image, ox : Int32, oy : Int32) : Nil
+      private def self.blit_face(src : Image, dst : Image, ox : Int32, oy : Int32, rotate_180 : Bool = false) : Nil
         s = src.width
         s_pix = src.pixels
         d_pix = dst.pixels
@@ -358,7 +360,9 @@ module Luster
 
         s.times do |y|
           s.times do |x|
-            s_idx = (y * s + x) * 4
+            sx = rotate_180 ? (s - 1 - x) : x
+            sy = rotate_180 ? (s - 1 - y) : y
+            s_idx = (sy * s + sx) * 4
             d_idx = ((oy + y) * dw + (ox + x)) * 4
             d_pix[d_idx] = s_pix[s_idx]
             d_pix[d_idx + 1] = s_pix[s_idx + 1]
@@ -368,7 +372,7 @@ module Luster
         end
       end
 
-      private def self.extract_face(src : Image, ox : Int32, oy : Int32, s : Int32) : Image
+      private def self.extract_face(src : Image, ox : Int32, oy : Int32, s : Int32, rotate_180 : Bool = false) : Image
         face = Image.new(s, s, src.color_space)
         s_pix = src.pixels
         d_pix = face.pixels
@@ -376,8 +380,10 @@ module Luster
 
         s.times do |y|
           s.times do |x|
+            dx = rotate_180 ? (s - 1 - x) : x
+            dy = rotate_180 ? (s - 1 - y) : y
             s_idx = ((oy + y) * sw + (ox + x)) * 4
-            d_idx = (y * s + x) * 4
+            d_idx = (dy * s + dx) * 4
             d_pix[d_idx] = s_pix[s_idx]
             d_pix[d_idx + 1] = s_pix[s_idx + 1]
             d_pix[d_idx + 2] = s_pix[s_idx + 2]

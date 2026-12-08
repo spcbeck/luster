@@ -110,4 +110,23 @@ describe Luster::Transforms::Sky do
     img.sample_wrapped(2, 2).should eq(img.pixel(0, 0))
     img.sample_wrapped(-1, -1).should eq(img.pixel(1, 1))
   end
+
+  it "rotates -Z face by 180 degrees in standard 3x4 vertical cross layout" do
+    faces = Array(Luster::Image).new(6) do
+      Luster::Image.solid(2, 2, 0.0_f32, 0.0_f32, 0.0_f32, 1.0_f32, Luster::ColorSpace::Linear)
+    end
+    # Distinguish corner (0,0) vs (1,1) on -Z (face 5)
+    faces[5].set_pixel(0, 0, 1.0_f32, 0.0_f32, 0.0_f32, 1.0_f32)
+    faces[5].set_pixel(1, 1, 0.0_f32, 1.0_f32, 0.0_f32, 1.0_f32)
+    cmap = Luster::Cubemap.new(faces)
+
+    vcross = Luster::Transforms::Sky.cubemap_to_cross(cmap, layout: Luster::Transforms::Sky::CrossLayout::Vertical)
+    # -Z sits at grid (1, 3) => origin (2, 6) in 2x2 tiles, rotated 180 deg so (0,0) lands at bottom-right (3, 7)
+    vcross.pixel(3, 7)[0].should be_close(1.0_f32, 1e-6_f32)
+    vcross.pixel(2, 6)[1].should be_close(1.0_f32, 1e-6_f32)
+
+    roundtrip = Luster::Transforms::Sky.cross_to_cubemap(vcross, layout: Luster::Transforms::Sky::CrossLayout::Vertical)
+    roundtrip[5].pixel(0, 0)[0].should be_close(1.0_f32, 1e-6_f32)
+    roundtrip[5].pixel(1, 1)[1].should be_close(1.0_f32, 1e-6_f32)
+  end
 end

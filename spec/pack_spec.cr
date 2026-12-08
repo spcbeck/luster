@@ -52,4 +52,14 @@ describe Luster::Transforms::Pack do
       Luster::Transforms::Pack.orm(ao: ao, roughness: rough, strict: true)
     end
   end
+
+  it "allows max_size downscaling under strict: true when input dimensions match" do
+    ao = Luster::Image.solid(16, 16, 0.8_f32, 0.8_f32, 0.8_f32, 1.0_f32, Luster::ColorSpace::Linear)
+    rough = Luster::Image.solid(16, 16, 0.4_f32, 0.4_f32, 0.4_f32, 1.0_f32, Luster::ColorSpace::Linear)
+    metal = Luster::Image.solid(16, 16, 0.1_f32, 0.1_f32, 0.1_f32, 1.0_f32, Luster::ColorSpace::Linear)
+
+    orm = Luster::Transforms::Pack.orm(ao: ao, roughness: rough, metallic: metal, max_size: 8, strict: true)
+    orm.width.should eq(8)
+    orm.height.should eq(8)
+  end
 end

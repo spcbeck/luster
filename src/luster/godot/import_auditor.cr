@@ -74,7 +74,9 @@ module Luster
           end
         end
 
-        if max_dim >= 512
+        skip_hdr_or_cube = info.format.hdr? || info.face_count == 6
+
+        if max_dim >= 512 && !skip_hdr_or_cube && info.bit_depth < 16
           compress_mode = parsed.param("compress/mode")
           if compress_mode == "0" || compress_mode == "3"
             mode_label = compress_mode == "0" ? "Lossless" : "VRAM Uncompressed"
@@ -87,7 +89,7 @@ module Luster
           end
         end
 
-        if max_dim >= 256 && parsed.param("mipmaps/generate") == "false"
+        if max_dim >= 256 && !skip_hdr_or_cube && info.mip_levels <= 1 && parsed.param("mipmaps/generate") == "false"
           issues << AuditIssue.new(
             path: import_path,
             rule: "godot4.missing_mipmaps",

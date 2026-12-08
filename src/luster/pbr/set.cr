@@ -214,7 +214,8 @@ module Luster
           metallic: metal,
           max_size: options.max_size,
           strict: options.strict?,
-          warnings: warnings
+          warnings: warnings,
+          filter: options.filter
         )
       end
 
@@ -247,11 +248,20 @@ module Luster
                    else
                      [[image]]
                    end
+          effective_pf = if pf = options.pixel_format
+                           if image.color_space.linear? && pf == GPUPixelFormat::RGBA8SRGB
+                             GPUPixelFormat::RGBA8Unorm
+                           elsif image.color_space.srgb? && pf == GPUPixelFormat::RGBA8Unorm
+                             GPUPixelFormat::RGBA8SRGB
+                           else
+                             pf
+                           end
+                         end
           Luster.write_gpu_container(
             path,
             levels,
             format: options.format,
-            pixel_format: options.pixel_format,
+            pixel_format: effective_pf,
             supercompression: options.supercompression
           )
         else

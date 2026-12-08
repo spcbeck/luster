@@ -80,6 +80,7 @@ module Luster
         max_size : Int32? = nil,
         strict : Bool = false,
         warnings : Array(String)? = nil,
+        filter : Resize::Filter = Resize::Filter::Lanczos,
       ) : Image
         sources = [r, g, b, a]
         image_sources = sources.compact_map(&.image)
@@ -89,11 +90,7 @@ module Luster
         reconciled = sources.map do |src|
           if img = src.image
             if img.width != target_w || img.height != target_h
-              if strict
-                raise DimensionMismatchError.new("Input channel dimensions #{img.width}x#{img.height} do not match target #{target_w}x#{target_h}")
-              end
-              warnings << "Resampling channel input from #{img.width}x#{img.height} to #{target_w}x#{target_h}" if warnings
-              resized = Resize.call(img, width: target_w, height: target_h, filter: Resize::Filter::Lanczos)
+              resized = Resize.call(img, width: target_w, height: target_h, filter: filter)
               src.with_image(resized)
             else
               src
@@ -134,6 +131,7 @@ module Luster
         max_size : Int32? = nil,
         strict : Bool = false,
         warnings : Array(String)? = nil,
+        filter : Resize::Filter = Resize::Filter::Lanczos,
       ) : Image
         if roughness && glossiness
           raise ValidationError.new("Cannot specify both roughness and glossiness for ORM packing")
@@ -158,7 +156,8 @@ module Luster
           height: height,
           max_size: max_size,
           strict: strict,
-          warnings: warnings
+          warnings: warnings,
+          filter: filter
         )
       end
 

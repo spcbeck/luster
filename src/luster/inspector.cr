@@ -56,9 +56,17 @@ module Luster
     )
     end
 
-    def self.from_dimensions(width : Int32, height : Int32, has_alpha : Bool, face_count : Int32 = 1) : VramEstimate
+    def self.from_dimensions(
+      width : Int32,
+      height : Int32,
+      has_alpha : Bool,
+      face_count : Int32 = 1,
+      mip_levels : Int32? = nil,
+      bit_depth : Int32 = 8,
+    ) : VramEstimate
       faces = Math.max(1, face_count).to_i64
-      base_rgba8 = width.to_i64 * height.to_i64 * 4_i64 * faces
+      uncompressed_bpp = bit_depth >= 32 ? 16_i64 : (bit_depth >= 16 ? 8_i64 : 4_i64)
+      base_rgba8 = width.to_i64 * height.to_i64 * uncompressed_bpp * faces
       mip_rgba8 = 0_i64
       bc7 = 0_i64
       etc2 = 0_i64
@@ -67,9 +75,11 @@ module Luster
       mw = width
       mh = height
       etc2_block_bytes = has_alpha ? 16_i64 : 8_i64
+      max_mips = mip_levels.try { |lvl| Math.max(1, lvl) }
+      level_idx = 0
 
       loop do
-        mip_rgba8 += mw.to_i64 * mh.to_i64 * 4_i64 * faces
+        mip_rgba8 += mw.to_i64 * mh.to_i64 * uncompressed_bpp * faces
         blocks_x = ((mw + 3) // 4).to_i64
         blocks_y = ((mh + 3) // 4).to_i64
         blocks = blocks_x * blocks_y * faces
@@ -77,6 +87,8 @@ module Luster
         etc2 += blocks * etc2_block_bytes
         astc += blocks * 16_i64
 
+        level_idx += 1
+        break if max_mips && level_idx >= max_mips
         break if mw == 1 && mh == 1
         mw = Math.max(1, mw // 2)
         mh = Math.max(1, mh // 2)
@@ -184,7 +196,16 @@ module Luster
 
       file_paths.each do |path|
         info = Luster.inspect_file(path)
-        vram = VramEstimate.from_dimensions(info.width, info.height, info.has_alpha?, info.face_count)
+        eff_mips = info.format.gpu_container? ? info.mip_levels : nil
+        eff_depth = (info.format.hdr? || info.gpu_format.try(&.ends_with?("FLOAT"))) ? info.bit_depth : 8
+        vram = VramEstimate.from_dimensions(
+          info.width,
+          info.height,
+          info.has_alpha?,
+          info.face_count,
+          mip_levels: eff_mips,
+          bit_depth: eff_depth
+        )
         entries << Entry.new(info, vram)
         total_disk += info.file_size
         total_vram = total_vram + vram
