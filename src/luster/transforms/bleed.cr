@@ -3,6 +3,10 @@ module Luster
     # Dilates RGB values outward into transparent pixels (`a <= alpha_threshold`)
     # so bilinear/mipmap filtering does not sample black fringes around cutouts.
     module Bleed
+      private UNFILLED = 0_u8
+      private FILLED   = 1_u8
+      private QUEUED   = 2_u8
+
       def self.call(image : Image, radius : Int32 = 8, alpha_threshold : Float32 = 0.0_f32) : Image
         raise ValidationError.new("Bleed radius must be >= 0 (got #{radius})") if radius < 0
 
@@ -13,74 +17,124 @@ module Luster
         result = image.clone
         return result if radius == 0
 
-        filled = Array(Bool).new(total, false)
-        src_pix = result.pixels
+        pix = result.pixels
+        state = Bytes.new(total, UNFILLED)
 
         total.times do |i|
-          filled[i] = src_pix[i * 4 + 3] > alpha_threshold
+          state[i] = FILLED if pix[i * 4 + 3] > alpha_threshold
         end
 
-        dst_buf = Slice(Float32).new(src_pix.size, 0.0_f32)
-        src_pix.copy_to(dst_buf)
-        next_filled = filled.dup
+        frontier = [] of Int32
+        h.times do |y|
+          y_min = y > 0 ? y - 1 : 0
+          y_max = y < h - 1 ? y + 1 : h - 1
+          w.times do |x|
+            idx = y * w + x
+            next unless state[idx] == FILLED
+            enqueue_neighbors(x, y, w, y_min, y_max, state, frontier)
+          end
+        end
 
-        radius.times do
-          changed = false
+        radius.times do |wave_idx|
+          break if frontier.empty?
 
-          h.times do |y|
+          wave_rgb = Slice(Float32).new(frontier.size * 3, 0.0_f32)
+
+          # Compute phase: average RGB of already-filled 8-connected neighbors.
+          frontier.each_with_index do |idx, k|
+            x = idx % w
+            y = idx // w
+            x_min = x > 0 ? x - 1 : 0
+            x_max = x < w - 1 ? x + 1 : w - 1
             y_min = y > 0 ? y - 1 : 0
             y_max = y < h - 1 ? y + 1 : h - 1
 
-            w.times do |x|
-              idx = y * w + x
-              next if filled[idx]
+            sum_r = 0.0_f32
+            sum_g = 0.0_f32
+            sum_b = 0.0_f32
+            count = 0
 
-              x_min = x > 0 ? x - 1 : 0
-              x_max = x < w - 1 ? x + 1 : w - 1
-
-              sum_r = 0.0_f32
-              sum_g = 0.0_f32
-              sum_b = 0.0_f32
-              count = 0
-
-              ny = y_min
-              while ny <= y_max
-                nx = x_min
-                while nx <= x_max
-                  if nx != x || ny != y
-                    n_idx = ny * w + nx
-                    if filled[n_idx]
-                      p_idx = n_idx * 4
-                      sum_r += src_pix[p_idx]
-                      sum_g += src_pix[p_idx + 1]
-                      sum_b += src_pix[p_idx + 2]
-                      count += 1
-                    end
+            ny = y_min
+            while ny <= y_max
+              nx = x_min
+              while nx <= x_max
+                if nx != x || ny != y
+                  n_idx = ny * w + nx
+                  if state[n_idx] == FILLED
+                    p_idx = n_idx * 4
+                    sum_r += pix[p_idx]
+                    sum_g += pix[p_idx + 1]
+                    sum_b += pix[p_idx + 2]
+                    count += 1
                   end
-                  nx += 1
                 end
-                ny += 1
+                nx += 1
               end
+              ny += 1
+            end
 
-              if count > 0
-                inv = 1.0_f32 / count.to_f32
-                p_idx = idx * 4
-                dst_buf[p_idx] = sum_r * inv
-                dst_buf[p_idx + 1] = sum_g * inv
-                dst_buf[p_idx + 2] = sum_b * inv
-                # Preserve original alpha
-                next_filled[idx] = true
-                changed = true
-              end
+            if count > 0
+              inv = 1.0_f32 / count.to_f32
+              w_idx = k * 3
+              wave_rgb[w_idx] = sum_r * inv
+              wave_rgb[w_idx + 1] = sum_g * inv
+              wave_rgb[w_idx + 2] = sum_b * inv
             end
           end
 
-          break unless changed
-          dst_buf.copy_to(src_pix)
-          filled.replace(next_filled)
+          # Commit phase: write wave RGB (alpha untouched) and mark pixels filled.
+          frontier.each_with_index do |idx, k|
+            p_idx = idx * 4
+            w_idx = k * 3
+            pix[p_idx] = wave_rgb[w_idx]
+            pix[p_idx + 1] = wave_rgb[w_idx + 1]
+            pix[p_idx + 2] = wave_rgb[w_idx + 2]
+            state[idx] = FILLED
+          end
+
+          # Expand phase: queue unvisited neighbors for the next wave.
+          if wave_idx + 1 < radius
+            next_frontier = [] of Int32
+            frontier.each do |idx|
+              x = idx % w
+              y = idx // w
+              y_min = y > 0 ? y - 1 : 0
+              y_max = y < h - 1 ? y + 1 : h - 1
+              enqueue_neighbors(x, y, w, y_min, y_max, state, next_frontier)
+            end
+            frontier = next_frontier
+          end
         end
 
         result
+      end
+
+      private def self.enqueue_neighbors(
+        x : Int32,
+        y : Int32,
+        w : Int32,
+        y_min : Int32,
+        y_max : Int32,
+        state : Bytes,
+        frontier : Array(Int32),
+      ) : Nil
+        x_min = x > 0 ? x - 1 : 0
+        x_max = x < w - 1 ? x + 1 : w - 1
+        ny = y_min
+        while ny <= y_max
+          nx = x_min
+          while nx <= x_max
+            if nx != x || ny != y
+              n_idx = ny * w + nx
+              if state[n_idx] == UNFILLED
+                state[n_idx] = QUEUED
+                frontier << n_idx
+              end
+            end
+            nx += 1
+          end
+          ny += 1
+        end
       end
     end
   end

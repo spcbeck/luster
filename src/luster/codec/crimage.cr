@@ -71,19 +71,17 @@ module Luster
         when CrImage::NRGBA
           pix = cr_img.pix
           stride = cr_img.stride
+          rgb_lut = ColorSpace.u8_to_f32_lut(srgb)
+          alpha_lut = ColorSpace.u8_to_f32_lut(false)
           h.times do |y|
             row = y * stride
             w.times do |x|
               src = row + x * 4
               dst = (y * w + x) * 4
-              r = pix[src].to_f32 / 255.0_f32
-              g = pix[src + 1].to_f32 / 255.0_f32
-              b = pix[src + 2].to_f32 / 255.0_f32
-              a = pix[src + 3].to_f32 / 255.0_f32
-              pixels[dst] = srgb ? ColorSpace.srgb_to_linear(r) : r
-              pixels[dst + 1] = srgb ? ColorSpace.srgb_to_linear(g) : g
-              pixels[dst + 2] = srgb ? ColorSpace.srgb_to_linear(b) : b
-              pixels[dst + 3] = a
+              pixels[dst] = rgb_lut.unsafe_fetch(pix[src].to_i32)
+              pixels[dst + 1] = rgb_lut.unsafe_fetch(pix[src + 1].to_i32)
+              pixels[dst + 2] = rgb_lut.unsafe_fetch(pix[src + 2].to_i32)
+              pixels[dst + 3] = alpha_lut.unsafe_fetch(pix[src + 3].to_i32)
             end
           end
         when CrImage::NRGBA64
@@ -107,11 +105,11 @@ module Luster
         when CrImage::Gray
           pix = cr_img.pix
           stride = cr_img.stride
+          rgb_lut = ColorSpace.u8_to_f32_lut(srgb)
           h.times do |y|
             row = y * stride
             w.times do |x|
-              v = pix[row + x].to_f32 / 255.0_f32
-              lin = srgb ? ColorSpace.srgb_to_linear(v) : v
+              lin = rgb_lut.unsafe_fetch(pix[row + x].to_i32)
               dst = (y * w + x) * 4
               pixels[dst] = lin
               pixels[dst + 1] = lin

@@ -371,4 +371,49 @@ describe "PBR detection, Godot 4 emitters, import auditor, and manifest cooking"
       files.should eq([visible])
     end
   end
+
+  it "emits warnings for ORM overlap, ignored mips on PNG, and multi-set manifest merges" do
+    SpecFixtures.with_temp_dir do |dir|
+      raw_dir = File.join(dir, "raw")
+      out_dir = File.join(dir, "out")
+      Dir.mkdir_p(raw_dir)
+
+      orm_path = File.join(raw_dir, "hull_orm.png")
+      rough_path = File.join(raw_dir, "hull_roughness.png")
+      other_albedo = File.join(raw_dir, "trim_albedo.png")
+      Luster.write(orm_path, Luster::Image.solid(4, 4, 1.0_f32, 0.8_f32, 0.0_f32, 1.0_f32, Luster::ColorSpace::Linear))
+      Luster.write(rough_path, Luster::Image.solid(4, 4, 0.2_f32, 0.2_f32, 0.2_f32, 1.0_f32, Luster::ColorSpace::Linear))
+      Luster.write(other_albedo, Luster::Image.solid(4, 4, 0.5_f32, 0.5_f32, 0.5_f32))
+
+      set = Luster::PBR::Set.new("hull", {
+        Luster::PBR::Slot::ORM       => orm_path,
+        Luster::PBR::Slot::Roughness => rough_path,
+      })
+      opts = Luster::PBR::CookOptions.new(output_dir: out_dir, format: Luster::Format::PNG, mips: true, emit_material: false)
+      cook_res = Luster::PBR::Cooker.cook_set(set, opts)
+      cook_res.warnings.any?(&.includes?("Ignoring mips option")).should be_true
+      cook_res.warnings.any?(&.includes?("repacking from individual maps")).should be_true
+
+      # Verify repacked ORM used the individual roughness map (~0.2), not the existing ORM (~0.8)
+      repacked = Luster.read(File.join(out_dir, "hull_orm.png"), color_space: Luster::ColorSpace::Linear)
+      repacked.pixel(0, 0)[1].should be_close(0.2_f32, 0.02_f32)
+
+      # Manifest with multiple sets in one source directory warns in non-strict mode, raises in strict mode
+      manifest_path = File.join(dir, "luster.yml")
+      File.write(manifest_path, <<-YAML)
+        version: 1
+        sets:
+          - name: combined
+            source: raw
+            output: out_manifest
+        YAML
+      manifest = Luster::PBR::Manifest.load(manifest_path)
+      merged_res = manifest.execute(manifest_path)
+      merged_res[0].warnings.any?(&.includes?("multiple discovered sets")).should be_true
+
+      expect_raises(Luster::ValidationError) do
+        manifest.execute(manifest_path, force: true, override_strict: true)
+      end
+    end
+  end
 end

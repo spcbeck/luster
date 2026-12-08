@@ -150,19 +150,16 @@ module Luster
         total_bytes = checked_byte_size(width, height, 4)
         total = width * height
         pixels = Slice(Float32).new(total_bytes, 0.0_f32)
-        srgb = color_space.srgb?
+        rgb_lut = ColorSpace.u8_to_f32_lut(color_space.srgb?)
+        alpha_lut = ColorSpace.u8_to_f32_lut(false)
 
         i = 0
         while i < total
           idx = i * 4
-          r = raw[idx].to_f32 / 255.0_f32
-          g = raw[idx + 1].to_f32 / 255.0_f32
-          b = raw[idx + 2].to_f32 / 255.0_f32
-          a = raw[idx + 3].to_f32 / 255.0_f32
-          pixels[idx] = srgb ? ColorSpace.srgb_to_linear(r) : r
-          pixels[idx + 1] = srgb ? ColorSpace.srgb_to_linear(g) : g
-          pixels[idx + 2] = srgb ? ColorSpace.srgb_to_linear(b) : b
-          pixels[idx + 3] = a
+          pixels[idx] = rgb_lut.unsafe_fetch(raw[idx].to_i32)
+          pixels[idx + 1] = rgb_lut.unsafe_fetch(raw[idx + 1].to_i32)
+          pixels[idx + 2] = rgb_lut.unsafe_fetch(raw[idx + 2].to_i32)
+          pixels[idx + 3] = alpha_lut.unsafe_fetch(raw[idx + 3].to_i32)
           i += 1
         end
 
@@ -173,19 +170,16 @@ module Luster
         total_bytes = checked_byte_size(width, height, 4)
         total = width * height
         pixels = Slice(Float32).new(total_bytes, 0.0_f32)
-        srgb = color_space.srgb?
+        rgb_lut = ColorSpace.u8_to_f32_lut(color_space.srgb?)
+        alpha_lut = ColorSpace.u8_to_f32_lut(false)
 
         i = 0
         while i < total
           idx = i * 4
-          b = raw[idx].to_f32 / 255.0_f32
-          g = raw[idx + 1].to_f32 / 255.0_f32
-          r = raw[idx + 2].to_f32 / 255.0_f32
-          a = raw[idx + 3].to_f32 / 255.0_f32
-          pixels[idx] = srgb ? ColorSpace.srgb_to_linear(r) : r
-          pixels[idx + 1] = srgb ? ColorSpace.srgb_to_linear(g) : g
-          pixels[idx + 2] = srgb ? ColorSpace.srgb_to_linear(b) : b
-          pixels[idx + 3] = a
+          pixels[idx] = rgb_lut.unsafe_fetch(raw[idx + 2].to_i32)
+          pixels[idx + 1] = rgb_lut.unsafe_fetch(raw[idx + 1].to_i32)
+          pixels[idx + 2] = rgb_lut.unsafe_fetch(raw[idx].to_i32)
+          pixels[idx + 3] = alpha_lut.unsafe_fetch(raw[idx + 3].to_i32)
           i += 1
         end
 

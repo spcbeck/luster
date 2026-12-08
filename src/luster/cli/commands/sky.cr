@@ -149,6 +149,9 @@ module Luster
               )
               stdout.puts "Wrote cubemap #{out_target} (#{cmap.face_size}x#{cmap.face_size} x6, #{levels.size} mip(s), #{out_fmt.label})"
             else
+              if gen_mips
+                stderr.puts "Warning: --mips is ignored when writing individual cubemap face files (use .ktx2 or .dds)"
+              end
               fmt = out_fmt || default_format_for(cmap[0])
               out_dir, stem = if File.extname(out_target).empty?
                                 {out_target, default_stem}
@@ -163,6 +166,9 @@ module Luster
               stdout.puts "Wrote 6 cubemap faces to #{out_dir}/#{stem}_px..nz#{fmt.extension} (#{cmap.face_size}x#{cmap.face_size})"
             end
           in .cross?, .v_cross?, .strip?
+            if gen_mips
+              stderr.puts "Warning: --mips is ignored for '#{target_mode.label}' layout"
+            end
             layout = target_mode.to_cross_layout
             out_img = Transforms::Sky.cubemap_to_cross(cmap, layout: layout)
             fmt = resolved_format || Format.from_extension?(out_target) || default_format_for(out_img)

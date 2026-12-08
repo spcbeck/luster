@@ -206,4 +206,39 @@ describe "Pure-Crystal KTX2 and DDS GPU containers" do
     png_bytes = Luster.encode(img, format: Luster::Format::PNG)
     expect_raises(Luster::FormatError) { Luster.decode_container(png_bytes) }
   end
+
+  it "decodes legacy uncompressed 32-bit BGRA8 DDS files swapping B and R channels" do
+    # 128-byte DDS header + 2x2 * 4 bytes = 144 bytes
+    buf = Bytes.new(144, 0_u8)
+    Luster::Codec::DDS::MAGIC.copy_to(buf)
+    IO::ByteFormat::LittleEndian.encode(124_u32, buf[4, 4])
+    flags = Luster::Codec::DDS::DDSD_CAPS | Luster::Codec::DDS::DDSD_HEIGHT | Luster::Codec::DDS::DDSD_WIDTH | Luster::Codec::DDS::DDSD_PIXELFORMAT
+    IO::ByteFormat::LittleEndian.encode(flags, buf[8, 4])
+    IO::ByteFormat::LittleEndian.encode(2_u32, buf[12, 4]) # height
+    IO::ByteFormat::LittleEndian.encode(2_u32, buf[16, 4]) # width
+    IO::ByteFormat::LittleEndian.encode(32_u32, buf[76, 4])
+    IO::ByteFormat::LittleEndian.encode(Luster::Codec::DDS::DDPF_RGB | Luster::Codec::DDS::DDPF_ALPHAPIXELS, buf[80, 4])
+    IO::ByteFormat::LittleEndian.encode(32_u32, buf[88, 4])         # rgbBitCount
+    IO::ByteFormat::LittleEndian.encode(0x00FF0000_u32, buf[92, 4]) # R mask
+    IO::ByteFormat::LittleEndian.encode(0x0000FF00_u32, buf[96, 4]) # G mask
+    IO::ByteFormat::LittleEndian.encode(0x000000FF_u32, buf[100, 4])
+    IO::ByteFormat::LittleEndian.encode(0xFF000000_u32, buf[104, 4])
+
+    # Pixel (0, 0) in BGRA byte order: B=51, G=128, R=255, A=128
+    buf[128] = 51_u8
+    buf[129] = 128_u8
+    buf[130] = 255_u8
+    buf[131] = 128_u8
+
+    hdr = Luster::Codec::DDS.inspect(buf)
+    hdr.format_name.should eq("B8G8R8A8_UNORM")
+    hdr.legacy_bgra?.should be_true
+
+    decoded = Luster::Codec::DDS.decode(buf, color_space: Luster::ColorSpace::Linear)
+    r, g, b, a = decoded.mip_levels[0][0].pixel(0, 0)
+    r.should be_close(1.0_f32, 1e-3_f32)
+    g.should be_close(128.0_f32 / 255.0_f32, 1e-3_f32)
+    b.should be_close(51.0_f32 / 255.0_f32, 1e-3_f32)
+    a.should be_close(128.0_f32 / 255.0_f32, 1e-3_f32)
+  end
 end

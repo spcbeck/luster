@@ -217,4 +217,73 @@ describe "luster CLI integration" do
       Luster.inspect_file(nrm16_out).bit_depth.should eq(16)
     end
   end
+
+  it "covers custom pack swizzle, normal flip/blend/renormalize, sky cross/dir, and ignored-flag warnings" do
+    SpecFixtures.with_temp_dir do |dir|
+      src_img = Luster::Image.solid(4, 4, 0.2_f32, 0.6_f32, 0.8_f32, 1.0_f32, Luster::ColorSpace::Linear)
+      src_path = File.join(dir, "src.png")
+      Luster.write(src_path, src_img)
+
+      # Custom pack swizzle with invert-g and non-square --size 8x4
+      packed_out = File.join(dir, "packed.png")
+      stdout = IO::Memory.new
+      stderr = IO::Memory.new
+      code = Luster::CLI.run(["pack", "--r", "#{src_path}:r", "--g", "0.25", "--invert-g", "--b", "#{src_path}:b", "--size", "8x4", "-o", packed_out], stdout, stderr)
+      code.should eq(0)
+      packed_img = Luster.read(packed_out, color_space: Luster::ColorSpace::Linear)
+      packed_img.width.should eq(8)
+      packed_img.height.should eq(4)
+      packed_img.pixel(0, 0)[1].should be_close(0.75_f32, 0.02_f32)
+
+      # Normal CLI: --flip-y, --blend-detail, --renormalize
+      base_nrm_path = File.join(dir, "base_nrm.png")
+      detail_nrm_path = File.join(dir, "detail_nrm.png")
+      nrm_out = File.join(dir, "out_nrm.png")
+      Luster.write(base_nrm_path, SpecFixtures.normal_field(4, 4, 0.0_f32, 0.4_f32, 0.9_f32))
+      Luster.write(detail_nrm_path, SpecFixtures.normal_field(4, 4, 0.0_f32, 0.0_f32, 1.0_f32))
+
+      stdout.clear
+      stderr.clear
+      code = Luster::CLI.run(["normal", base_nrm_path, "--flip-y", "--blend-detail", detail_nrm_path, "--renormalize", "-o", nrm_out], stdout, stderr)
+      code.should eq(0)
+      nrm_res = Luster.read(nrm_out, color_space: Luster::ColorSpace::Linear)
+      nrm_res.pixel(1, 1)[1].should be < 0.5_f32
+
+      # Mips --strip to PNG with --pixel-format warns on ignored flag
+      strip_out = File.join(dir, "strip.png")
+      stdout.clear
+      stderr.clear
+      code = Luster::CLI.run(["mips", src_path, "--strip", "--pixel-format", "rgba16f", "-o", strip_out], stdout, stderr)
+      code.should eq(0)
+      stderr.to_s.should contain("Warning:")
+
+      # Sky: equirect -> cross (--mips warns) -> cubemap dir (*_px..nz) -> equirect from dir
+      equi_in = File.join(dir, "equi.png")
+      cross_out = File.join(dir, "cross.png")
+      faces_dir = File.join(dir, "faces")
+      equi_back = File.join(dir, "equi_back.png")
+      Luster.write(equi_in, Luster::Image.solid(16, 8, 0.3_f32, 0.5_f32, 0.7_f32))
+
+      stdout.clear
+      stderr.clear
+      code = Luster::CLI.run(["sky", equi_in, "--to", "cross", "--face-size", "4", "--mips", "-o", cross_out], stdout, stderr)
+      code.should eq(0)
+      stderr.to_s.should contain("Warning:")
+      Luster.inspect_file(cross_out).width.should eq(16)
+      Luster.inspect_file(cross_out).height.should eq(12)
+
+      stdout.clear
+      stderr.clear
+      code = Luster::CLI.run(["sky", cross_out, "--to", "cubemap", "-o", faces_dir], stdout, stderr)
+      code.should eq(0)
+      File.file?(File.join(faces_dir, "cross_px.png")).should be_true
+      File.file?(File.join(faces_dir, "cross_nz.png")).should be_true
+
+      stdout.clear
+      stderr.clear
+      code = Luster::CLI.run(["sky", faces_dir, "--to", "equirect", "--width", "16", "--height", "8", "-o", equi_back], stdout, stderr)
+      code.should eq(0)
+      Luster.inspect_file(equi_back).width.should eq(16)
+    end
+  end
 end

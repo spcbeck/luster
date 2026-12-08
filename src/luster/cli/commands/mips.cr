@@ -77,7 +77,20 @@ module Luster
           if strip
             fmt = out_fmt || Format::PNG
             strip_img = Transforms::Mips.to_strip(levels)
-            Luster.write(out_target, strip_img, format: fmt, quality: quality)
+            if fmt.gpu_container?
+              Luster.write_gpu_container(
+                out_target,
+                [[strip_img]],
+                format: fmt,
+                pixel_format: pixel_format,
+                supercompression: supercompression
+              )
+            else
+              if pixel_format || !supercompression.none?
+                stderr.puts "Warning: --pixel-format/--supercompression are ignored for non-container format '#{fmt.label}'"
+              end
+              Luster.write(out_target, strip_img, format: fmt, quality: quality)
+            end
             stdout.puts "Wrote mip strip #{out_target} (#{strip_img.width}x#{strip_img.height}, #{levels.size} levels, #{fmt.label})"
             return 0
           end
@@ -97,6 +110,9 @@ module Luster
 
           # Individual mip files
           fmt = out_fmt || (img.color_space.hdr? ? Format::HDR : Format::PNG)
+          if pixel_format || !supercompression.none?
+            stderr.puts "Warning: --pixel-format/--supercompression are ignored for non-container format '#{fmt.label}'"
+          end
           in_stem = File.basename(in_path, File.extname(in_path))
 
           out_dir, stem = if File.extname(out_target).empty?

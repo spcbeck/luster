@@ -7,7 +7,7 @@ require "./ktx2"
 require "./dds"
 
 module Luster
-  # Supported image and GPU container formats in luster v0.3.
+  # Supported image and GPU container formats.
   enum Format
     PNG
     JPEG

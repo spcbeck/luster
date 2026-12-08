@@ -30,4 +30,19 @@ describe Luster::ColorSpace do
       Luster::ColorSpace.parse("cmyk")
     end
   end
+
+  it "matches exact IEC 61966-2-1 math across all 256 8-bit LUT entries" do
+    linear_lut = Luster::ColorSpace.u8_to_f32_lut(false)
+    srgb_lut = Luster::ColorSpace.u8_to_f32_lut(true)
+
+    0.upto(255) do |val|
+      byte = val.to_u8
+      expected_lin = val.to_f32 / 255.0_f32
+      expected_srgb = Luster::ColorSpace.srgb_to_linear(expected_lin)
+
+      Luster::ColorSpace.srgb_u8_to_linear(byte).should eq(expected_srgb)
+      srgb_lut[val].should eq(expected_srgb)
+      linear_lut[val].should eq(expected_lin)
+    end
+  end
 end

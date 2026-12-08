@@ -56,4 +56,34 @@ describe Luster::Transforms::Resize do
       end
     end
   end
+
+  it "preserves HDR dynamic range > 1.0 and non-negativity across horizontal+vertical downscales and upscales" do
+    hdr = Luster::Image.new(12, 8, Luster::ColorSpace::HDR)
+    8.times do |y|
+      12.times do |x|
+        hdr.set_pixel(x, y, x < 6 ? 12.0_f32 : 0.0_f32, 4.5_f32, 1.5_f32, 1.0_f32)
+      end
+    end
+
+    down = Luster::Transforms::Resize.call(hdr, width: 6, height: 3, filter: Luster::Transforms::Resize::Filter::Lanczos)
+    down.color_space.should eq(Luster::ColorSpace::HDR)
+    down.width.should eq(6)
+    down.height.should eq(3)
+    3.times do |y|
+      6.times do |x|
+        r, g, b, a = down.pixel(x, y)
+        r.should be >= 0.0_f32
+        g.should be_close(4.5_f32, 1e-3_f32)
+        b.should be_close(1.5_f32, 1e-3_f32)
+        a.should be_close(1.0_f32, 1e-4_f32)
+      end
+    end
+    down.pixel(0, 1)[0].should be > 10.0_f32
+
+    up = Luster::Transforms::Resize.call(hdr, width: 19, height: 13, filter: Luster::Transforms::Resize::Filter::Bicubic)
+    up.width.should eq(19)
+    up.height.should eq(13)
+    up.pixel(1, 6)[0].should be > 10.0_f32
+    up.pixel(10, 6)[1].should be_close(4.5_f32, 1e-3_f32)
+  end
 end

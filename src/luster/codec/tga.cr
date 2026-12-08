@@ -150,7 +150,8 @@ module Luster
               end
 
         pixels = Slice(Float32).new(total_floats, 0.0_f32)
-        srgb = color_space.srgb?
+        rgb_lut = ColorSpace.u8_to_f32_lut(color_space.srgb?)
+        alpha_lut = ColorSpace.u8_to_f32_lut(false)
         top_to_bottom = info.top_to_bottom?
 
         info.height.times do |src_y|
@@ -160,22 +161,16 @@ module Luster
             dst_idx = (dst_y * info.width + x) * 4
 
             if info.grayscale?
-              v = raw[src_idx].to_f32 / 255.0_f32
-              lin = srgb ? ColorSpace.srgb_to_linear(v) : v
+              lin = rgb_lut.unsafe_fetch(raw[src_idx].to_i32)
               pixels[dst_idx] = lin
               pixels[dst_idx + 1] = lin
               pixels[dst_idx + 2] = lin
               pixels[dst_idx + 3] = 1.0_f32
             else
-              b = raw[src_idx].to_f32 / 255.0_f32
-              g = raw[src_idx + 1].to_f32 / 255.0_f32
-              r = raw[src_idx + 2].to_f32 / 255.0_f32
-              a = bpp_bytes == 4 ? raw[src_idx + 3].to_f32 / 255.0_f32 : 1.0_f32
-
-              pixels[dst_idx] = srgb ? ColorSpace.srgb_to_linear(r) : r
-              pixels[dst_idx + 1] = srgb ? ColorSpace.srgb_to_linear(g) : g
-              pixels[dst_idx + 2] = srgb ? ColorSpace.srgb_to_linear(b) : b
-              pixels[dst_idx + 3] = a
+              pixels[dst_idx] = rgb_lut.unsafe_fetch(raw[src_idx + 2].to_i32)
+              pixels[dst_idx + 1] = rgb_lut.unsafe_fetch(raw[src_idx + 1].to_i32)
+              pixels[dst_idx + 2] = rgb_lut.unsafe_fetch(raw[src_idx].to_i32)
+              pixels[dst_idx + 3] = bpp_bytes == 4 ? alpha_lut.unsafe_fetch(raw[src_idx + 3].to_i32) : 1.0_f32
             end
           end
         end

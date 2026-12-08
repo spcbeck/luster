@@ -2,12 +2,12 @@
 
 A pure-Crystal PBR & game texture pipeline library and native CLI with first-class **Godot 4** and **glTF 2.0** support.
 
-## Features (v0.3)
+## Features
 
-- **Zero C dependencies** — single native binary built with Crystal and `naqvis/crimage`, plus pure-Crystal **TGA**, **Radiance HDR (`.hdr`)**, **KTX2** (with optional ZLIB supercompression), and **DX10 DDS** codecs.
-- **Linear-light `Float32` pipeline** — exact IEC 61966-2-1 sRGB ↔ Linear transfer math and IEEE 754 Float16/Float32 GPU formats prevent gamma darkening during resizing and mipmapping.
+- **Zero C dependencies** — single native binary built with Crystal and `naqvis/crimage`, plus pure-Crystal **TGA**, **Radiance HDR (`.hdr`)**, **KTX2** (with optional ZLIB supercompression), and **DX10 DDS** codecs, plus **16-bit PNG** encoding (`bit_depth: 16`).
+- **Linear-light `Float32` pipeline** — exact IEC 61966-2-1 sRGB ↔ Linear transfer math with 8-bit sRGB decode LUTs, IEEE 754 Float16/Float32 GPU formats, wave-synchronized BFS alpha bleed, and cache-friendly separable resampling.
 - **Space & skybox toolkit (`sky` / `cube`)** — convert 2:1 equirectangular panoramas ↔ 6-face cubemaps ↔ horizontal/vertical crosses & strips, adjust HDR EV exposure, and apply ACES/Reinhard tonemapping.
-- **In-memory `IO`/`Bytes`-first library API** — designed so companion tools like [`facet`](https://github.com/spbeck/facet) can decode, resize, pack, and re-encode `.glb` textures without temporary files.
+- **In-memory `IO`/`Bytes`-first library API** — unified `Luster::TextureContainer` (`encode_gpu_container` / `decode_container`) so companion tools like [`facet`](https://github.com/spbeck/facet) and `geode` can decode, resize, pack, mipmap, and re-encode `.glb` and GPU container textures without temporary files.
 - **Godot 4 ready** — `--target godot4` packs `ORM` (`R=AO, G=Roughness, B=Metallic`), converts DirectX `Y-` normals to OpenGL `Y+`, emits `ORMMaterial3D` `.tres` files, and audits `.import` sidecars.
 
 ## Installation & Build
@@ -30,11 +30,11 @@ luster check assets/textures/ --max-size 2048 --pot --max-vram 32 --vram-format 
 # Pack ORM texture (R=AO, G=Roughness or 1-Gloss, B=Metallic)
 luster pack --orm --ao hull_ao.png --gloss hull_gloss.png --metal hull_metal.png -o hull_orm.png
 
-# Custom channel swizzle
-luster pack --r mask.png:r --g 1.0 --b height.png:luma --a mask.png:a -o packed.png
+# Custom channel swizzle (with optional 16-bit PNG output)
+luster pack --r mask.png:r --g 1.0 --b height.png:luma --a mask.png:a --bit-depth 16 -o packed.png
 
 # Normal map operations (flip Y, renormalize, height->normal, RNM detail blend)
-luster normal height.png --from-height --strength 2.0 --filter scharr --wrap -o normal.png
+luster normal height.png --from-height --strength 2.0 --filter scharr --wrap --bit-depth 16 -o normal.png
 luster normal base_nrm.png --blend-detail micro_nrm.png --detail-strength 0.5 -o out_nrm.png
 
 # Linear-space resize & alpha-edge color bleed
@@ -49,8 +49,9 @@ luster mips hull_normal.png --normal --strip -o hull_normal_mips.png
 luster sky nebula.hdr --to cubemap --face-size 512 --mips --pixel-format rgba16f -o nebula_sky.ktx2
 luster cube nebula_sky.ktx2 --to equirect --exposure -1.0 --tonemap aces -o nebula_preview.png
 
-# Batch-cook PBR texture folder or luster.yml manifest
-luster cook raw/ship_hull/ -o ../space_game/assets/textures/ship_hull/ --target godot4 --res-root ../space_game --max-size 2048
+# Batch-cook PBR texture folder (recursively) or luster.yml manifest (PNG or mipmapped KTX2/DDS)
+luster cook raw/ -r -o ../space_game/assets/textures/ --target godot4 --res-root ../space_game --max-size 2048
+luster cook raw/ship_hull/ -o cooked/ship_hull/ --format ktx2 --mips --supercompression zlib
 luster cook luster.yml
 ```
 
@@ -64,6 +65,11 @@ defaults:
   max_size: 2048
   format: png
   emit_material: true
+  # Optional GPU container & precision settings:
+  # mips: true
+  # pixel_format: rgba8_srgb
+  # supercompression: zlib
+  # bit_depth: 16
 sets:
   - name: ship_hull
     source: raw/ship_hull/
@@ -82,7 +88,18 @@ sets:
 ```crystal
 require "luster"
 
+# Decode, resize, and re-encode 2D images (8-bit or 16-bit PNG)
 img = Luster.decode(glb_image_bytes, color_space: Luster::ColorSpace::SRGB)
 resized = Luster::Transforms::Resize.call(img, max_size: 1024, filter: Luster::Transforms::Resize::Filter::Lanczos)
-out_bytes = Luster.encode(resized, format: Luster::Format::PNG)
+out_bytes = Luster.encode(resized, format: Luster::Format::PNG, bit_depth: 16)
+
+# Generate mipmaps and round-trip unified GPU containers in memory
+mips = Luster::Transforms::Mips.generate(resized)
+ktx2_bytes = Luster.encode_gpu_container(
+  mips,
+  format: Luster::Format::KTX2,
+  supercompression: Luster::Codec::KTX2::Supercompression::Zlib
+)
+container = Luster.decode_container(ktx2_bytes)
+puts "#{container.format.label}: #{container.level_count} mips, cubemap=#{container.cubemap?}"
 ```

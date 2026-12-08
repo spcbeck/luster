@@ -139,10 +139,10 @@ module Luster
       end
 
       private struct KernelTap
-        getter start : Int32
-        getter weights : Array(Float64)
+        getter indices : Slice(Int32)
+        getter weights : Slice(Float64)
 
-        def initialize(@start : Int32, @weights : Array(Float64))
+        def initialize(@indices : Slice(Int32), @weights : Slice(Float64))
         end
       end
 
@@ -151,32 +151,41 @@ module Luster
         downscale = scale < 1.0
         support = downscale ? (filter.radius / scale) : filter.radius
         filter_scale = downscale ? scale : 1.0
+        max_idx = src_len - 1
 
         Array(KernelTap).new(dst_len) do |dst_i|
           center = (dst_i.to_f64 + 0.5) / scale - 0.5
           left = (center - support).floor.to_i32
           right = (center + support).ceil.to_i32
 
-          weights = Array(Float64).new(right - left + 1, 0.0)
+          indices = [] of Int32
+          weights = [] of Float64
           sum = 0.0
           k = left
-          idx = 0
           while k <= right
-            d = (k.to_f64 - center) * filter_scale
-            w = filter.weight(d)
-            weights[idx] = w
-            sum += w
+            w = filter.weight((k.to_f64 - center) * filter_scale)
+            if w != 0.0
+              clamped = k.clamp(0, max_idx)
+              if !indices.empty? && indices.last == clamped
+                weights[weights.size - 1] += w
+              else
+                indices << clamped
+                weights << w
+              end
+              sum += w
+            end
             k += 1
-            idx += 1
           end
 
           if sum.abs < 1e-12
-            nearest = center.round.to_i32.clamp(0, src_len - 1)
-            KernelTap.new(nearest, [1.0])
+            nearest = center.round.to_i32.clamp(0, max_idx)
+            KernelTap.new(Slice(Int32).new(1, nearest), Slice(Float64).new(1, 1.0))
           else
             inv_sum = 1.0 / sum
-            weights.map! { |v| v * inv_sum }
-            KernelTap.new(left, weights)
+            count = indices.size
+            idx_slice = Slice(Int32).new(count) { |i| indices.unsafe_fetch(i) }
+            wt_slice = Slice(Float64).new(count) { |i| weights.unsafe_fetch(i) * inv_sum }
+            KernelTap.new(idx_slice, wt_slice)
           end
         end
       end
@@ -184,7 +193,6 @@ module Luster
       private def self.resample_horizontal(src : Slice(Float32), src_w : Int32, h : Int32, dst_w : Int32, filter : Filter, hdr : Bool) : Slice(Float32)
         taps = build_taps(src_w, dst_w, filter)
         out = Slice(Float32).new(dst_w * h * 4, 0.0_f32)
-        max_x = src_w - 1
 
         h.times do |y|
           src_row = y * src_w * 4
@@ -192,19 +200,24 @@ module Luster
 
           dst_w.times do |dx|
             tap = taps[dx]
+            tap_indices = tap.indices
+            tap_weights = tap.weights
+            tap_count = tap_indices.size
+
             r = 0.0
             g = 0.0
             b = 0.0
             a = 0.0
 
-            tap.weights.each_with_index do |w, j|
-              next if w == 0.0
-              sx = (tap.start + j).clamp(0, max_x)
-              s_idx = src_row + sx * 4
+            tap_idx = 0
+            while tap_idx < tap_count
+              w = tap_weights.unsafe_fetch(tap_idx)
+              s_idx = src_row + tap_indices.unsafe_fetch(tap_idx) * 4
               r += src[s_idx].to_f64 * w
               g += src[s_idx + 1].to_f64 * w
               b += src[s_idx + 2].to_f64 * w
               a += src[s_idx + 3].to_f64 * w
+              tap_idx += 1
             end
 
             d_idx = dst_row + dx * 4
@@ -221,33 +234,43 @@ module Luster
       private def self.resample_vertical(src : Slice(Float32), w : Int32, src_h : Int32, dst_h : Int32, filter : Filter, hdr : Bool) : Slice(Float32)
         taps = build_taps(src_h, dst_h, filter)
         out = Slice(Float32).new(w * dst_h * 4, 0.0_f32)
-        max_y = src_h - 1
+        row_floats = w * 4
+        row_acc = Slice(Float64).new(row_floats, 0.0)
 
         dst_h.times do |dy|
+          row_acc.fill(0.0)
           tap = taps[dy]
-          dst_row = dy * w * 4
+          tap_indices = tap.indices
+          tap_weights = tap.weights
+          tap_count = tap_indices.size
 
-          w.times do |x|
-            r = 0.0
-            g = 0.0
-            b = 0.0
-            a = 0.0
-
-            tap.weights.each_with_index do |weight, j|
-              next if weight == 0.0
-              sy = (tap.start + j).clamp(0, max_y)
-              s_idx = (sy * w + x) * 4
-              r += src[s_idx].to_f64 * weight
-              g += src[s_idx + 1].to_f64 * weight
-              b += src[s_idx + 2].to_f64 * weight
-              a += src[s_idx + 3].to_f64 * weight
+          tap_idx = 0
+          while tap_idx < tap_count
+            src_row = tap_indices.unsafe_fetch(tap_idx) * row_floats
+            weight = tap_weights.unsafe_fetch(tap_idx)
+            k = 0
+            while k < row_floats
+              row_acc[k] += src[src_row + k].to_f64 * weight
+              k += 1
             end
+            tap_idx += 1
+          end
 
-            d_idx = dst_row + x * 4
+          dst_row = dy * row_floats
+          x = 0
+          while x < w
+            off = x * 4
+            r = row_acc.unsafe_fetch(off)
+            g = row_acc.unsafe_fetch(off + 1)
+            b = row_acc.unsafe_fetch(off + 2)
+            a = row_acc.unsafe_fetch(off + 3)
+
+            d_idx = dst_row + off
             out[d_idx] = (hdr ? (r < 0.0 ? 0.0 : r) : r.clamp(0.0, 1.0)).to_f32
             out[d_idx + 1] = (hdr ? (g < 0.0 ? 0.0 : g) : g.clamp(0.0, 1.0)).to_f32
             out[d_idx + 2] = (hdr ? (b < 0.0 ? 0.0 : b) : b.clamp(0.0, 1.0)).to_f32
             out[d_idx + 3] = a.clamp(0.0, 1.0).to_f32
+            x += 1
           end
         end
 

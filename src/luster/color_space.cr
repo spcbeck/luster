@@ -50,5 +50,21 @@ module Luster
     def self.luma(r : Float32, g : Float32, b : Float32) : Float32
       0.2126_f32 * r + 0.7152_f32 * g + 0.0722_f32 * b
     end
+
+    # Converts a single 8-bit sRGB component `[0, 255]` to linear light via LUT.
+    def self.srgb_u8_to_linear(byte : UInt8) : Float32
+      ColorSpaceLUT::SRGB_U8.unsafe_fetch(byte.to_i32)
+    end
+
+    # Returns the 256-entry `UInt8 -> Float32` lookup table for sRGB or linear decoding.
+    def self.u8_to_f32_lut(srgb : Bool) : Slice(Float32)
+      srgb ? ColorSpaceLUT::SRGB_U8 : ColorSpaceLUT::LINEAR_U8
+    end
+  end
+
+  # Precomputed 256-entry lookup tables for 8-bit sRGB and linear channel decoding.
+  module ColorSpaceLUT
+    SRGB_U8   = Slice(Float32).new(256) { |i| ColorSpace.srgb_to_linear(i.to_f32 / 255.0_f32) }
+    LINEAR_U8 = Slice(Float32).new(256) { |i| i.to_f32 / 255.0_f32 }
   end
 end

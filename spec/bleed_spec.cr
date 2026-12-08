@@ -27,4 +27,38 @@ describe Luster::Transforms::Bleed do
     bo.should be_close(0.1_f32, 1e-4_f32)
     ao.should eq(1.0_f32)
   end
+
+  it "performs wave-synchronized multi-step BFS dilation, midpoint blending, and handles edge cases" do
+    # Two-color gap: left pixel (0, 0) is red, center (1, 0) is transparent, right (2, 0) is blue
+    gap = Luster::Image.new(3, 1, Luster::ColorSpace::Linear)
+    gap.set_pixel(0, 0, 1.0_f32, 0.0_f32, 0.0_f32, 1.0_f32)
+    gap.set_pixel(1, 0, 0.0_f32, 0.0_f32, 0.0_f32, 0.0_f32)
+    gap.set_pixel(2, 0, 0.0_f32, 0.0_f32, 1.0_f32, 1.0_f32)
+
+    bled_gap = Luster::Transforms::Bleed.call(gap, radius: 2)
+    r, g, b, a = bled_gap.pixel(1, 0)
+    r.should be_close(0.5_f32, 1e-5_f32)
+    g.should be_close(0.0_f32, 1e-5_f32)
+    b.should be_close(0.5_f32, 1e-5_f32)
+    a.should eq(0.0_f32)
+
+    # Distance-2 pixel (0, 0) on 8x8 cutout is untouched at radius=1, filled at radius=2
+    cutout = SpecFixtures.alpha_cutout(8, 8, r: 0.2_f32, g: 0.8_f32, b: 0.4_f32)
+    r1 = Luster::Transforms::Bleed.call(cutout, radius: 1)
+    r1.pixel(0, 0)[1].should eq(0.0_f32)
+    r2 = Luster::Transforms::Bleed.call(cutout, radius: 2)
+    r2.pixel(0, 0)[1].should be_close(0.8_f32, 1e-4_f32)
+    r2.pixel(0, 0)[3].should eq(0.0_f32)
+
+    # radius=0 returns untouched clone
+    r0 = Luster::Transforms::Bleed.call(cutout, radius: 0)
+    r0.pixel(1, 2).should eq({0.0_f32, 0.0_f32, 0.0_f32, 0.0_f32})
+
+    # Fully opaque & fully transparent images are handled cleanly
+    opaque = Luster::Image.solid(4, 4, 0.5_f32, 0.4_f32, 0.3_f32, 1.0_f32)
+    Luster::Transforms::Bleed.call(opaque, radius: 8).pixel(2, 2).should eq({0.5_f32, 0.4_f32, 0.3_f32, 1.0_f32})
+
+    empty = Luster::Image.solid(4, 4, 0.0_f32, 0.0_f32, 0.0_f32, 0.0_f32)
+    Luster::Transforms::Bleed.call(empty, radius: 8).pixel(2, 2).should eq({0.0_f32, 0.0_f32, 0.0_f32, 0.0_f32})
+  end
 end
