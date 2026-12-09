@@ -2,8 +2,10 @@ require "json"
 require "./binary"
 require "./tga"
 require "./crimage"
+require "./webp"
 require "./hdr"
 require "./ktx2"
+require "./basisu"
 require "./dds"
 
 module Luster
@@ -127,6 +129,7 @@ module Luster
     getter bit_depth : Int32
     getter? has_alpha : Bool
     getter? power_of_two : Bool
+    getter? lossless : Bool
     getter file_size : Int64
     getter mip_levels : Int32
     getter face_count : Int32
@@ -146,6 +149,7 @@ module Luster
       @face_count : Int32 = 1,
       @gpu_format : String? = nil,
       @supercompression : String? = nil,
+      @lossless : Bool = true,
     )
       @power_of_two = Image.power_of_two?(@width) && Image.power_of_two?(@height)
     end
@@ -167,8 +171,10 @@ module Luster
       in Format::DDS
         container = DDS.decode(bytes, color_space)
         container.mip_levels[0][0]
-      in Format::PNG, Format::JPEG, Format::WebP
+      in Format::PNG, Format::JPEG
         CrImageAdapter.decode(bytes, fmt, color_space || ColorSpace::SRGB)
+      in Format::WebP
+        WebP.decode(bytes, color_space || ColorSpace::SRGB)
       end
     end
 
@@ -186,7 +192,14 @@ module Luster
       end
     end
 
-    def self.encode(image : Image, io : IO, format : Format = Format::PNG, quality : Int32 = 90, bit_depth : Int32 = 8) : Nil
+    def self.encode(
+      image : Image,
+      io : IO,
+      format : Format = Format::PNG,
+      quality : Int32 = 90,
+      bit_depth : Int32 = 8,
+      lossless : Bool? = nil,
+    ) : Nil
       validate_bit_depth(format, bit_depth)
 
       case format
@@ -198,14 +211,22 @@ module Luster
         KTX2.encode(image, io)
       in Format::DDS
         DDS.encode(image, io)
-      in Format::PNG, Format::JPEG, Format::WebP
+      in Format::PNG, Format::JPEG
         CrImageAdapter.encode(image, io, format, quality, bit_depth)
+      in Format::WebP
+        WebP.encode(image, io, quality, lossless)
       end
     end
 
-    def self.encode(image : Image, format : Format = Format::PNG, quality : Int32 = 90, bit_depth : Int32 = 8) : Bytes
+    def self.encode(
+      image : Image,
+      format : Format = Format::PNG,
+      quality : Int32 = 90,
+      bit_depth : Int32 = 8,
+      lossless : Bool? = nil,
+    ) : Bytes
       io = IO::Memory.new
-      encode(image, io, format, quality, bit_depth)
+      encode(image, io, format, quality, bit_depth, lossless)
       io.to_slice
     end
 
@@ -263,7 +284,7 @@ module Luster
       in Format::JPEG
         inspect_jpeg(bytes, actual_size, filename)
       in Format::WebP
-        inspect_webp(bytes, actual_size, filename)
+        WebP.inspect(bytes, actual_size, filename)
       in Format::TGA
         tga = TGA.inspect(bytes)
         ImageInfo.new(
@@ -290,6 +311,8 @@ module Luster
         )
       in Format::KTX2
         k = KTX2.inspect(bytes)
+        ktx2_lossless = !compressed_gpu_format?(k.vk_format_name) &&
+                        k.supercompression_raw != KTX2::Supercompression::BasisLZ.value
         ImageInfo.new(
           format: fmt,
           width: k.width,
@@ -302,7 +325,8 @@ module Luster
           mip_levels: k.level_count,
           face_count: k.face_count,
           gpu_format: k.vk_format_name,
-          supercompression: k.supercompression_name
+          supercompression: k.supercompression_name,
+          lossless: ktx2_lossless
         )
       in Format::DDS
         d = DDS.inspect(bytes)
@@ -317,9 +341,22 @@ module Luster
           path: filename,
           mip_levels: d.level_count,
           face_count: d.face_count,
-          gpu_format: d.format_name
+          gpu_format: d.format_name,
+          lossless: !compressed_gpu_format?(d.format_name)
         )
       end
+    end
+
+    private def self.compressed_gpu_format?(name : String) : Bool
+      upper = name.upcase
+      upper.starts_with?("BC") ||
+        upper.starts_with?("ETC") ||
+        upper.starts_with?("EAC") ||
+        upper.starts_with?("ASTC") ||
+        upper.starts_with?("DXT") ||
+        upper.starts_with?("PVRTC") ||
+        upper.starts_with?("BASIS") ||
+        upper.starts_with?("UASTC")
     end
 
     private def self.inspect_png(bytes : Bytes, file_size : Int64, filename : String?) : ImageInfo
@@ -395,7 +432,8 @@ module Luster
             bit_depth: bit_depth,
             has_alpha: false,
             file_size: file_size,
-            path: filename
+            path: filename,
+            lossless: false
           )
         end
 
@@ -403,52 +441,6 @@ module Luster
       end
 
       raise FormatError.new("JPEG missing Start Of Frame (SOF) marker")
-    end
-
-    private def self.inspect_webp(bytes : Bytes, file_size : Int64, filename : String?) : ImageInfo
-      if bytes.size < 20 || bytes[0, 4] != "RIFF".to_slice || bytes[8, 4] != "WEBP".to_slice
-        raise FormatError.new("Invalid WebP signature")
-      end
-
-      chunk = bytes[12, 4]
-      has_alpha = false
-
-      if chunk == "VP8 ".to_slice
-        if bytes.size < 30 || bytes[23] != 0x9D_u8 || bytes[24] != 0x01_u8 || bytes[25] != 0x2A_u8
-          raise FormatError.new("Invalid or truncated VP8 WebP header")
-        end
-        width = (IO::ByteFormat::LittleEndian.decode(UInt16, bytes[26, 2]) & 0x3FFF_u16).to_i32
-        height = (IO::ByteFormat::LittleEndian.decode(UInt16, bytes[28, 2]) & 0x3FFF_u16).to_i32
-      elsif chunk == "VP8L".to_slice
-        if bytes.size < 25 || bytes[20] != 0x2F_u8
-          raise FormatError.new("Invalid or truncated VP8L WebP header")
-        end
-        bits = IO::ByteFormat::LittleEndian.decode(UInt32, bytes[21, 4])
-        width = (bits & 0x3FFF_u32).to_i32 + 1
-        height = ((bits >> 14) & 0x3FFF_u32).to_i32 + 1
-        has_alpha = ((bits >> 28) & 1_u32) == 1_u32
-      elsif chunk == "VP8X".to_slice
-        raise FormatError.new("Truncated VP8X WebP header") if bytes.size < 30
-        has_alpha = (bytes[20] & 0x10_u8) != 0_u8
-        width = (bytes[24].to_i32 | (bytes[25].to_i32 << 8) | (bytes[26].to_i32 << 16)) + 1
-        height = (bytes[27].to_i32 | (bytes[28].to_i32 << 8) | (bytes[29].to_i32 << 16)) + 1
-      else
-        raise FormatError.new("Unsupported WebP chunk")
-      end
-
-      raise FormatError.new("Invalid WebP dimensions") if width <= 0 || height <= 0
-      channels = has_alpha ? 4 : 3
-
-      ImageInfo.new(
-        format: Format::WebP,
-        width: width,
-        height: height,
-        channels: channels,
-        bit_depth: 8,
-        has_alpha: has_alpha,
-        file_size: file_size,
-        path: filename
-      )
     end
   end
 end

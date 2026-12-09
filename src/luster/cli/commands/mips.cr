@@ -15,8 +15,10 @@ module Luster
           strip = false
           pixel_format : GPUPixelFormat? = nil
           supercompression = Codec::KTX2::Supercompression::None
+          ktx2_mode : Ktx2Mode? = nil
           explicit_format : Format? = nil
           quality = 90
+          lossless : Bool? = nil
           show_help = false
           positionals = [] of String
 
@@ -32,8 +34,11 @@ module Luster
             opt_parser.on("--strip", "Pack all mip levels side-by-side into a single horizontal strip image") { strip = true }
             opt_parser.on("--pixel-format FMT", "GPU container pixel format: rgba8, rgba8_srgb, rgba16f, rgba32f") { |v| pixel_format = GPUPixelFormat.parse(v) }
             opt_parser.on("--supercompression MODE", "KTX2 supercompression: none (default) or zlib") { |v| supercompression = Codec::KTX2::Supercompression.parse(v) }
+            opt_parser.on("--ktx2-mode MODE", "BasisU KTX2 encoding mode: auto, uastc, or etc1s") { |v| ktx2_mode = Ktx2Mode.parse(v) }
             opt_parser.on("--format FMT", "Output format: png, hdr, webp, jpg, tga, ktx2, dds") { |v| explicit_format = Format.parse(v) }
-            opt_parser.on("--quality Q", "JPEG/WebP quality 1-100 (default 90)") { |v| quality = v.to_i32 }
+            opt_parser.on("--quality Q", "JPEG/WebP/BasisU quality 1-100 (default 90)") { |v| quality = v.to_i32 }
+            opt_parser.on("--lossless", "Force lossless VP8L encoding for WebP output") { lossless = true }
+            opt_parser.on("--lossy", "Force lossy VP8 encoding for WebP output") { lossless = false }
             opt_parser.on("-h", "--help", "Show help") { show_help = true }
             opt_parser.unknown_args do |remaining|
               positionals.concat(remaining)
@@ -60,8 +65,38 @@ module Luster
           end
 
           in_path = positionals[0]
-          cs = normal_mode ? ColorSpace::Linear : color_space
+          _, detected_slot = PBR::Detector.classify(in_path)
+          cs = if normal_mode
+                 ColorSpace::Linear
+               elsif explicit_cs = color_space
+                 explicit_cs
+               elsif detected_slot.linear?
+                 ColorSpace::Linear
+               end
           img = Luster.read(in_path, color_space: cs)
+          out_fmt = explicit_format || Format.from_extension?(out_target)
+
+          if !strip && out_fmt && out_fmt.ktx2? && (km = ktx2_mode)
+            if pf = pixel_format
+              if pf == GPUPixelFormat::RGBA16F || pf == GPUPixelFormat::RGBA32F
+                raise ValidationError.new("BasisU --ktx2-mode '#{km.label}' does not support floating-point --pixel-format '#{pf.label}' (omit --pixel-format or use rgba8/rgba8_srgb)")
+              end
+            end
+            src_img = bleed ? Transforms::Bleed.call(img, radius: bleed_radius) : img
+            is_data = normal_mode || img.color_space.linear? || detected_slot.linear?
+            Luster.write_basisu_ktx2(
+              out_target,
+              src_img,
+              mode: km,
+              is_data: is_data,
+              is_normal: normal_mode,
+              quality: quality,
+              gen_mips: true,
+              max_levels: max_levels
+            )
+            stdout.puts "Wrote #{out_target} (#{img.width}x#{img.height}, BasisU #{km.label}, ktx2)"
+            return 0
+          end
 
           levels = Transforms::Mips.generate(
             img,
@@ -72,12 +107,10 @@ module Luster
             bleed_radius: bleed_radius
           )
 
-          out_fmt = explicit_format || Format.from_extension?(out_target)
-
           if strip
             fmt = out_fmt || Format::PNG
             strip_img = Transforms::Mips.to_strip(levels)
-            Formatters.warn_ignored_container_flags(stderr, fmt, pixel_format, supercompression)
+            Formatters.warn_ignored_container_flags(stderr, fmt, pixel_format, supercompression, ktx2_mode: ktx2_mode)
             if fmt.gpu_container?
               Luster.write_gpu_container(
                 out_target,
@@ -87,14 +120,14 @@ module Luster
                 supercompression: supercompression
               )
             else
-              Luster.write(out_target, strip_img, format: fmt, quality: quality)
+              Luster.write(out_target, strip_img, format: fmt, quality: quality, lossless: lossless)
             end
             stdout.puts "Wrote mip strip #{out_target} (#{strip_img.width}x#{strip_img.height}, #{levels.size} levels, #{fmt.label})"
             return 0
           end
 
           if out_fmt && out_fmt.gpu_container?
-            Formatters.warn_ignored_container_flags(stderr, out_fmt, nil, supercompression)
+            Formatters.warn_ignored_container_flags(stderr, out_fmt, nil, supercompression, ktx2_mode: ktx2_mode)
             packed = levels.map { |lvl| [lvl] }
             Luster.write_gpu_container(
               out_target,
@@ -109,7 +142,7 @@ module Luster
 
           # Individual mip files
           fmt = out_fmt || (img.color_space.hdr? ? Format::HDR : Format::PNG)
-          Formatters.warn_ignored_container_flags(stderr, fmt, pixel_format, supercompression)
+          Formatters.warn_ignored_container_flags(stderr, fmt, pixel_format, supercompression, ktx2_mode: ktx2_mode)
           in_stem = File.basename(in_path, File.extname(in_path))
 
           out_dir, stem = Formatters.resolve_out_dir_and_stem(out_target, in_stem)
@@ -117,7 +150,7 @@ module Luster
 
           levels.each_with_index do |lvl, idx|
             mip_path = File.join(out_dir, "#{stem}_mip#{idx}#{fmt.extension}")
-            Luster.write(mip_path, lvl, format: fmt, quality: quality)
+            Luster.write(mip_path, lvl, format: fmt, quality: quality, lossless: lossless)
           end
 
           stdout.puts "Wrote #{levels.size} mip levels to #{out_dir}/#{stem}_mip0..#{levels.size - 1}#{fmt.extension}"

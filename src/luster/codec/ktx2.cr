@@ -148,12 +148,21 @@ module Luster
         raise FormatError.new("Invalid KTX2 levelCount #{raw_levels}") if raw_levels > Int32::MAX.to_u32
         level_count = Math.max(1, raw_levels.to_i32)
         supercomp_raw = Binary.read_u32(bytes, 44)
+        dfd_offset = Binary.read_u32(bytes, 48)
+        dfd_length = Binary.read_u32(bytes, 52)
         kvd_offset = Binary.read_u32(bytes, 56)
         kvd_length = Binary.read_u32(bytes, 60)
 
         supercomp_name = Supercompression.from_value?(supercomp_raw).try(&.label) || "scheme_#{supercomp_raw}"
 
         vk_name, channels, bit_depth, has_alpha = describe_vk_format(vk_format, type_size)
+        if vk_format == 0_u32 && dfd_length >= 16_u32 && dfd_offset.to_i64 + 16_i64 <= bytes.size.to_i64
+          color_model = bytes[dfd_offset.to_i32 + 12]
+          case color_model
+          when 163_u8 then vk_name = "BASIS_ETC1S"
+          when 166_u8 then vk_name = "BASIS_UASTC"
+          end
+        end
 
         HeaderInfo.new(
           width: width,

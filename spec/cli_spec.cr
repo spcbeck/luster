@@ -307,4 +307,73 @@ describe "luster CLI integration" do
       stderr.to_s.should contain("Warning:")
     end
   end
+
+  it "supports --lossless and --lossy WebP flags across CLI commands and reports lossless in inspect" do
+    SpecFixtures.with_temp_dir do |dir|
+      src_img = Luster::Image.new(32, 32, Luster::ColorSpace::SRGB)
+      32.times do |y|
+        32.times do |x|
+          src_img.set_pixel(x, y, x / 31.0_f32, y / 31.0_f32, 0.5_f32, 1.0_f32)
+        end
+      end
+      src_path = File.join(dir, "grad.png")
+      Luster.write(src_path, src_img)
+
+      # --lossless with quality 80 still forces VP8L lossless
+      ll_out = File.join(dir, "resized_lossless.webp")
+      code, _, _ = run_bin(bin_path, ["resize", src_path, "--width", "16", "--height", "16", "--format", "webp", "--quality", "80", "--lossless", "-o", ll_out])
+      code.should eq(0)
+
+      code, json_out, _ = run_bin(bin_path, ["inspect", ll_out, "--json"])
+      code.should eq(0)
+      parsed = JSON.parse(json_out)
+      parsed["files"][0]["lossless"].as_bool.should be_true
+
+      code, table_out, _ = run_bin(bin_path, ["inspect", ll_out])
+      code.should eq(0)
+      table_out.should contain("WEBP(lossless)")
+
+      if Luster::Codec::WebP.cwebp_available?
+        # resize, pack, bleed, normal, cook, sky with --lossy
+        lossy_resize = File.join(dir, "resized_lossy.webp")
+        code, _, _ = run_bin(bin_path, ["resize", src_path, "--width", "16", "--height", "16", "--format", "webp", "--quality", "85", "--lossy", "-o", lossy_resize])
+        code.should eq(0)
+        Luster.inspect_file(lossy_resize).lossless?.should be_false
+
+        code, lossy_table, _ = run_bin(bin_path, ["inspect", lossy_resize])
+        code.should eq(0)
+        lossy_table.should contain("WEBP(lossy)")
+
+        lossy_pack = File.join(dir, "packed_lossy.webp")
+        code, _, _ = run_bin(bin_path, ["pack", "--r", "#{src_path}:r", "--g", "#{src_path}:g", "--b", "#{src_path}:b", "--format", "webp", "--lossy", "-o", lossy_pack])
+        code.should eq(0)
+        Luster.inspect_file(lossy_pack).lossless?.should be_false
+
+        lossy_bleed = File.join(dir, "bled_lossy.webp")
+        code, _, _ = run_bin(bin_path, ["bleed", src_path, "--format", "webp", "--lossy", "-o", lossy_bleed])
+        code.should eq(0)
+        Luster.inspect_file(lossy_bleed).lossless?.should be_false
+
+        lossy_normal = File.join(dir, "normal_lossy.webp")
+        code, _, _ = run_bin(bin_path, ["normal", src_path, "--renormalize", "--format", "webp", "--lossy", "-o", lossy_normal])
+        code.should eq(0)
+        Luster.inspect_file(lossy_normal).lossless?.should be_false
+
+        raw_dir = File.join(dir, "cook_raw")
+        cook_out = File.join(dir, "cook_out")
+        Dir.mkdir_p(raw_dir)
+        File.copy(src_path, File.join(raw_dir, "panel_albedo.png"))
+        code, _, _ = run_bin(bin_path, ["cook", raw_dir, "-o", cook_out, "--format", "webp", "--quality", "85", "--lossy"])
+        code.should eq(0)
+        Luster.inspect_file(File.join(cook_out, "panel_albedo.webp")).lossless?.should be_false
+
+        equi_in = File.join(dir, "equi.png")
+        Luster.write(equi_in, Luster::Image.solid(16, 8, 0.4_f32, 0.5_f32, 0.6_f32))
+        sky_cross = File.join(dir, "sky_cross.webp")
+        code, _, _ = run_bin(bin_path, ["sky", equi_in, "--to", "cross", "--face-size", "4", "--format", "webp", "--lossy", "-o", sky_cross])
+        code.should eq(0)
+        Luster.inspect_file(sky_cross).lossless?.should be_false
+      end
+    end
+  end
 end

@@ -1,6 +1,8 @@
+require "random/secure"
 require "./luster/errors"
 require "./luster/color_space"
 require "./luster/target"
+require "./luster/glob"
 require "./luster/audit_issue"
 require "./luster/image"
 require "./luster/cubemap"
@@ -13,6 +15,7 @@ require "./luster/transforms/pack"
 require "./luster/transforms/mips"
 require "./luster/transforms/sky"
 require "./luster/pbr/detector"
+require "./luster/pbr/semantic_linter"
 require "./luster/godot/material_emitter"
 require "./luster/godot/import_auditor"
 require "./luster/inspector"
@@ -24,7 +27,7 @@ require "./luster/pbr/manifest"
 
 # Pure-Crystal PBR & game texture pipeline library and CLI.
 module Luster
-  VERSION = "0.6.0"
+  VERSION = "0.7.0"
 
   # Decodes raw image bytes into a linear-light `Luster::Image`.
   def self.decode(bytes : Bytes, color_space : ColorSpace? = nil, format : Format? = nil, filename : String? = nil) : Image
@@ -53,13 +56,26 @@ module Luster
   end
 
   # Encodes a `Luster::Image` into raw image `Bytes`.
-  def self.encode(image : Image, format : Format = Format::PNG, quality : Int32 = 90, bit_depth : Int32 = 8) : Bytes
-    Codec.encode(image, format, quality, bit_depth)
+  def self.encode(
+    image : Image,
+    format : Format = Format::PNG,
+    quality : Int32 = 90,
+    bit_depth : Int32 = 8,
+    lossless : Bool? = nil,
+  ) : Bytes
+    Codec.encode(image, format, quality, bit_depth, lossless)
   end
 
   # Encodes a `Luster::Image` directly to an `IO` stream.
-  def self.encode(image : Image, io : IO, format : Format = Format::PNG, quality : Int32 = 90, bit_depth : Int32 = 8) : Nil
-    Codec.encode(image, io, format, quality, bit_depth)
+  def self.encode(
+    image : Image,
+    io : IO,
+    format : Format = Format::PNG,
+    quality : Int32 = 90,
+    bit_depth : Int32 = 8,
+    lossless : Bool? = nil,
+  ) : Nil
+    Codec.encode(image, io, format, quality, bit_depth, lossless)
   end
 
   # Reads and decodes an image file from disk.
@@ -68,13 +84,47 @@ module Luster
     Codec.decode(bytes, color_space, nil, path)
   end
 
-  # Encodes and writes an image to disk, creating parent directories if needed.
-  def self.write(path : String, image : Image, format : Format? = nil, quality : Int32 = 90, bit_depth : Int32 = 8) : Nil
-    fmt = format || Format.from_extension(path)
+  # Atomically writes to `path` via a temporary file in the same directory and `File.rename`.
+  def self.atomic_write(path : String, & : File ->) : Nil
     dir = File.dirname(path)
     Luster.mkdir_p(dir)
-    File.open(path, "wb") do |file|
-      Codec.encode(image, file, fmt, quality, bit_depth)
+    tmp_path = File.join(dir, ".#{File.basename(path)}.luster_tmp_#{Process.pid}_#{Random::Secure.hex(6)}")
+    begin
+      File.open(tmp_path, "wb") do |file|
+        yield file
+        file.flush
+      end
+      File.rename(tmp_path, path)
+    rescue ex
+      File.delete?(tmp_path)
+      if ex.is_a?(File::Error)
+        raise Error.new("Cannot write '#{path}': #{ex.message}")
+      end
+      raise ex
+    end
+  end
+
+  # Encodes and writes an image to disk, creating parent directories if needed.
+  def self.write(
+    path : String,
+    image : Image,
+    format : Format? = nil,
+    quality : Int32 = 90,
+    bit_depth : Int32 = 8,
+    lossless : Bool? = nil,
+    atomic : Bool = false,
+  ) : Nil
+    fmt = format || Format.from_extension(path)
+    if atomic
+      atomic_write(path) do |file|
+        Codec.encode(image, file, fmt, quality, bit_depth, lossless)
+      end
+    else
+      dir = File.dirname(path)
+      Luster.mkdir_p(dir)
+      File.open(path, "wb") do |file|
+        Codec.encode(image, file, fmt, quality, bit_depth, lossless)
+      end
     end
   rescue ex : File::Error
     raise Error.new("Cannot write '#{path}': #{ex.message}")
@@ -150,11 +200,18 @@ module Luster
     format : Format,
     pixel_format : GPUPixelFormat? = nil,
     supercompression : Codec::KTX2::Supercompression = Codec::KTX2::Supercompression::None,
+    atomic : Bool = false,
   ) : Nil
     raise ValidationError.new("Format '#{format.label}' is not a GPU container format (expected ktx2 or dds)") unless format.gpu_container?
-    Luster.mkdir_p(File.dirname(path))
-    File.open(path, "wb") do |file|
-      Codec.encode_gpu_container(mip_levels, file, format: format, pixel_format: pixel_format, supercompression: supercompression)
+    if atomic
+      atomic_write(path) do |file|
+        Codec.encode_gpu_container(mip_levels, file, format: format, pixel_format: pixel_format, supercompression: supercompression)
+      end
+    else
+      Luster.mkdir_p(File.dirname(path))
+      File.open(path, "wb") do |file|
+        Codec.encode_gpu_container(mip_levels, file, format: format, pixel_format: pixel_format, supercompression: supercompression)
+      end
     end
   rescue ex : File::Error
     raise Error.new("Cannot write '#{path}': #{ex.message}")
@@ -167,8 +224,9 @@ module Luster
     format : Format,
     pixel_format : GPUPixelFormat? = nil,
     supercompression : Codec::KTX2::Supercompression = Codec::KTX2::Supercompression::None,
+    atomic : Bool = false,
   ) : Nil
-    write_gpu_container(path, mips.map { |lvl| [lvl] }, format, pixel_format, supercompression)
+    write_gpu_container(path, mips.map { |lvl| [lvl] }, format, pixel_format, supercompression, atomic: atomic)
   end
 
   # Encodes and writes a 6-face `Cubemap` to disk as KTX2 or DDS.
@@ -178,8 +236,53 @@ module Luster
     format : Format,
     pixel_format : GPUPixelFormat? = nil,
     supercompression : Codec::KTX2::Supercompression = Codec::KTX2::Supercompression::None,
+    atomic : Bool = false,
   ) : Nil
-    write_gpu_container(path, [cubemap.faces], format, pixel_format, supercompression)
+    write_gpu_container(path, [cubemap.faces], format, pixel_format, supercompression, atomic: atomic)
+  end
+
+  # Encodes and writes a BasisU-compressed KTX2 texture (`UASTC` or `ETC1S`) to disk.
+  def self.write_basisu_ktx2(
+    path : String,
+    image : Image,
+    mode : Ktx2Mode = Ktx2Mode::Auto,
+    is_data : Bool = false,
+    is_normal : Bool = false,
+    quality : Int32 = 85,
+    gen_mips : Bool = true,
+    max_levels : Int32? = nil,
+    atomic : Bool = false,
+  ) : Nil
+    if atomic
+      atomic_write(path) do |file|
+        Codec::BasisU.encode_ktx2(
+          image,
+          file,
+          mode: mode,
+          is_data: is_data,
+          is_normal: is_normal,
+          quality: quality,
+          gen_mips: gen_mips,
+          max_levels: max_levels
+        )
+      end
+    else
+      Luster.mkdir_p(File.dirname(path))
+      File.open(path, "wb") do |file|
+        Codec::BasisU.encode_ktx2(
+          image,
+          file,
+          mode: mode,
+          is_data: is_data,
+          is_normal: is_normal,
+          quality: quality,
+          gen_mips: gen_mips,
+          max_levels: max_levels
+        )
+      end
+    end
+  rescue ex : File::Error
+    raise Error.new("Cannot write '#{path}': #{ex.message}")
   end
 
   # Inspects image metadata from raw bytes without decoding pixel buffers.

@@ -22,10 +22,11 @@ shards build --release
 
 ```bash
 # Inspect image dimensions, format, mip levels, faces, POT status, and GPU VRAM footprint
-luster inspect assets/textures/ --json
+luster inspect assets/textures/ --jobs 8 --include-unmatched --json
 
-# CI texture budget & Godot 4 .import hygiene check (exit code 2 on violation)
+# CI texture budget, Godot 4 .import hygiene, and semantic PBR content lint (exit code 2 on violation)
 luster check assets/textures/ --max-size 2048 --pot --max-vram 32 --vram-format bc7 --target godot4
+luster check assets/textures/ --check-normal-maps --check-pbr-channels --forbid-unused-alpha --include-unmatched --jobs 8
 
 # Pack ORM texture (R=AO, G=Roughness or 1-Gloss, B=Metallic)
 luster pack --orm --ao hull_ao.png --gloss hull_gloss.png --metal hull_metal.png -o hull_orm.png
@@ -37,39 +38,63 @@ luster pack --r mask.png:r --g 1.0 --b height.png:luma --a mask.png:a --bit-dept
 luster normal height.png --from-height --strength 2.0 --filter scharr --wrap --bit-depth 16 -o normal.png
 luster normal base_nrm.png --blend-detail micro_nrm.png --detail-strength 0.5 -o out_nrm.png
 
-# Linear-space resize & alpha-edge color bleed
+# Linear-space resize, alpha-edge color bleed, or parallel in-place per-slot downscaling
 luster resize albedo.png --max-size 1024 --bleed -o albedo_1k.png
+luster resize assets/textures/ --in-place -r --color-max-size 1024 --normal-max-size 1024 --orm-max-size 512 --data-max-size 512 --config rules.yml
 luster bleed decal.png --radius 8 -o decal_bled.png
 
-# Generate linear-space mipmap chains, preview strips, or KTX2/DDS GPU containers
+# Generate linear-space mipmap chains, preview strips, or KTX2/DDS GPU containers (uncompressed or BasisU)
 luster mips hull_albedo.png -o hull_albedo.ktx2 --supercompression zlib
+luster mips hull_normal.png --normal -o hull_normal.ktx2 --ktx2-mode auto
 luster mips hull_normal.png --normal --strip -o hull_normal_mips.png
 
 # Convert HDR space skyboxes & planet maps (equirectangular <-> cubemap/cross/strip)
 luster sky nebula.hdr --to cubemap --face-size 512 --mips --pixel-format rgba16f -o nebula_sky.ktx2
 luster cube nebula_sky.ktx2 --to equirect --exposure -1.0 --tonemap aces -o nebula_preview.png
 
-# Batch-cook PBR texture folder (recursively) or luster.yml manifest (PNG or mipmapped KTX2/DDS)
+# Batch-cook PBR texture folder (supports *_basecolor, *_orm, shared bare normal.png, *_data, --include-unmatched, --in-place)
 luster cook raw/ -r -o ../space_game/assets/textures/ --target godot4 --res-root ../space_game --max-size 2048
-luster cook raw/ship_hull/ -o cooked/ship_hull/ --format ktx2 --mips --supercompression zlib
+luster cook assets/textures/ --in-place -r --config release_rules.yml --color-max-size 1024 --normal-max-size 1024 --orm-max-size 512
+luster cook raw/ship_hull/ -o cooked/ship_hull/ --format ktx2 --ktx2-mode auto
 luster cook luster.yml
 ```
 
-## Manifest (`luster.yml`)
+## Manifest & Glob-Rule Config (`luster.yml` / JSON)
 
 ```yaml
 version: 1
 target: godot4
 res_root: ../space_game
+include_unmatched: true
+exclude:
+  - "**/ui/**"
 defaults:
   max_size: 2048
   format: png
   emit_material: true
-  # Optional GPU container & precision settings:
+  # Optional per-slot caps, GPU container & BasisU settings:
+  # color_max_size: 2048
+  # normal_max_size: 2048
+  # orm_max_size: 1024
+  # emissive_max_size: 1024
+  # data_max_size: 1024
   # mips: true
   # pixel_format: rgba8_srgb
   # supercompression: zlib
+  # ktx2_mode: auto
   # bit_depth: 16
+rules:
+  - match: "**/ships/**"
+    color_max_size: 1024
+    normal_max_size: 1024
+    orm_max_size: 512
+  - match: "**/stations/**"
+    color_max_size: 2048
+    normal_max_size: 1024
+check:
+  check_normal_maps: true
+  check_pbr_channels: true
+  forbid_unused_alpha: true
 sets:
   - name: ship_hull
     source: raw/ship_hull/

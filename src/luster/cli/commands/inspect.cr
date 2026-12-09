@@ -6,11 +6,15 @@ module Luster
       module Inspect
         def self.run(args : Array(String), stdout : IO, stderr : IO) : Int32
           json_output = false
+          include_unmatched = false
+          jobs = 4
           show_help = false
           paths = [] of String
 
           parser = OptionParser.new do |opt_parser|
             opt_parser.banner = "Usage: luster inspect <file_or_dir>... [options]"
+            opt_parser.on("--include-unmatched", "Classify unrecognized textures as generic linear data maps") { include_unmatched = true }
+            opt_parser.on("-j N", "--jobs N", "Number of concurrent fiber workers (default 4)") { |v| jobs = Math.max(1, v.to_i32) }
             opt_parser.on("--json", "Output machine-readable JSON") { json_output = true }
             opt_parser.on("-h", "--help", "Show help") { show_help = true }
             opt_parser.unknown_args do |remaining|
@@ -30,7 +34,7 @@ module Luster
             return 1
           end
 
-          report = Inspector.inspect_paths(paths)
+          report = Inspector.inspect_paths(paths, jobs: jobs, include_unmatched: include_unmatched)
           if report.files.empty?
             stderr.puts "Error: no supported image files found"
             return 1
@@ -41,7 +45,13 @@ module Luster
           else
             headers = ["FILE", "FMT", "DIMENSIONS", "CH", "MIPS", "FACES", "POT", "DISK", "RGBA8 (MIP)", "BC7", "ETC2"]
             rows = report.files.map do |entry|
-              fmt_label = entry.gpu_format ? "#{entry.format.label.upcase}(#{entry.gpu_format})" : entry.format.label.upcase
+              fmt_label = if entry.gpu_format
+                            "#{entry.format.label.upcase}(#{entry.gpu_format})"
+                          elsif entry.format.web_p?
+                            entry.lossless? ? "WEBP(lossless)" : "WEBP(lossy)"
+                          else
+                            entry.format.label.upcase
+                          end
               [
                 entry.path,
                 fmt_label,

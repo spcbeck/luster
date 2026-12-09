@@ -58,6 +58,7 @@ module Luster
         digest = Digest::SHA256.new
         digest.update(set.name)
         digest.update("\n")
+        digest.update("preserve=#{set.preserve_filename?}|shared=#{set.shared_slots.map(&.label).sort!.join(",")}\n")
         digest.update(options.options_signature)
         digest.update("\n")
 

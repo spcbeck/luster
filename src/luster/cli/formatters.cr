@@ -48,6 +48,7 @@ module Luster
         pixel_format : GPUPixelFormat?,
         supercompression : Codec::KTX2::Supercompression,
         gen_mips : Bool = false,
+        ktx2_mode : Ktx2Mode? = nil,
       ) : Nil
         if !format.gpu_container?
           if gen_mips
@@ -56,29 +57,21 @@ module Luster
           if pixel_format || !supercompression.none?
             stderr.puts "Warning: --pixel-format/--supercompression are ignored for non-container format '#{format.label}'"
           end
-        elsif format.dds? && !supercompression.none?
-          stderr.puts "Warning: --supercompression '#{supercompression.label}' is ignored for dds format (only supported for ktx2)"
+          if ktx2_mode
+            stderr.puts "Warning: --ktx2-mode '#{ktx2_mode.label}' is ignored for non-ktx2 format '#{format.label}'"
+          end
+        elsif format.dds?
+          if !supercompression.none?
+            stderr.puts "Warning: --supercompression '#{supercompression.label}' is ignored for dds format (only supported for ktx2)"
+          end
+          if ktx2_mode
+            stderr.puts "Warning: --ktx2-mode '#{ktx2_mode.label}' is ignored for dds format (only supported for ktx2)"
+          end
         end
       end
 
       def self.parse_vram_budget(str : String) : Int64
-        s = str.strip.downcase
-        if s.ends_with?("gb")
-          val = s[0...-2].strip.to_f64? || raise ValidationError.new("Invalid --max-vram value '#{str}'")
-          (val * 1024.0 * 1024.0 * 1024.0).round.to_i64
-        elsif s.ends_with?("mb")
-          val = s[0...-2].strip.to_f64? || raise ValidationError.new("Invalid --max-vram value '#{str}'")
-          (val * 1024.0 * 1024.0).round.to_i64
-        elsif s.ends_with?("kb")
-          val = s[0...-2].strip.to_f64? || raise ValidationError.new("Invalid --max-vram value '#{str}'")
-          (val * 1024.0).round.to_i64
-        elsif s.ends_with?("b")
-          val = s[0...-1].strip.to_f64? || raise ValidationError.new("Invalid --max-vram value '#{str}'")
-          val.round.to_i64
-        else
-          val = s.to_f64? || raise ValidationError.new("Invalid --max-vram value '#{str}'")
-          (val * 1024.0 * 1024.0).round.to_i64
-        end
+        Checker.parse_vram_budget(str)
       end
     end
   end

@@ -27,6 +27,7 @@ module Luster
           explicit_format : Format? = nil
           quality = 90
           bit_depth = 8
+          lossless : Bool? = nil
           strict = false
           show_help = false
           positionals = [] of String
@@ -58,6 +59,8 @@ module Luster
             end
             opt_parser.on("--format FMT", "Output format: png (default), webp, jpg, tga, hdr, ktx2, dds") { |v| explicit_format = Format.parse(v) }
             opt_parser.on("--quality Q", "JPEG/WebP quality 1-100 (default 90)") { |v| quality = v.to_i32 }
+            opt_parser.on("--lossless", "Force lossless VP8L encoding for WebP output") { lossless = true }
+            opt_parser.on("--lossy", "Force lossy VP8 encoding for WebP output") { lossless = false }
             opt_parser.on("--bit-depth BITS", "PNG bit depth: 8 (default) or 16") { |v| bit_depth = v.to_i32 }
             opt_parser.on("--strict", "Error on mismatched input dimensions instead of resampling") { strict = true }
             opt_parser.on("-h", "--help", "Show help") { show_help = true }
@@ -126,7 +129,7 @@ module Luster
 
           warnings.each { |w| stderr.puts "Warning: #{w}" }
           fmt = Formatters.resolve_output_format(out_file, explicit_format)
-          Luster.write(out_file, result, format: fmt, quality: quality, bit_depth: bit_depth)
+          Luster.write(out_file, result, format: fmt, quality: quality, bit_depth: bit_depth, lossless: lossless)
           stdout.puts "Wrote #{out_file} (#{result.width}x#{result.height}, #{fmt.label})"
           0
         end

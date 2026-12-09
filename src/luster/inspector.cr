@@ -152,14 +152,16 @@ module Luster
       getter bit_depth : Int32
       getter? has_alpha : Bool
       getter? power_of_two : Bool
+      getter? lossless : Bool
       getter file_size : Int64
       getter mip_levels : Int32
       getter face_count : Int32
       getter gpu_format : String?
       getter supercompression : String?
       getter vram : VramEstimate
+      getter role : String
 
-      def initialize(info : ImageInfo, @vram : VramEstimate)
+      def initialize(info : ImageInfo, @vram : VramEstimate, @role : String = "unknown")
         @path = info.path || ""
         @format = info.format
         @width = info.width
@@ -168,6 +170,7 @@ module Luster
         @bit_depth = info.bit_depth
         @has_alpha = info.has_alpha?
         @power_of_two = info.power_of_two?
+        @lossless = info.lossless?
         @file_size = info.file_size
         @mip_levels = info.mip_levels
         @face_count = info.face_count
@@ -201,21 +204,67 @@ module Luster
       files.uniq!.sort!
     end
 
-    def self.inspect_paths(paths : Array(String)) : Report
+    def self.inspect_paths(paths : Array(String), jobs : Int32 = 4, include_unmatched : Bool = false) : Report
       file_paths = collect_files(paths)
-      entries = [] of Entry
-      total_disk = 0_i64
-      total_vram = VramEstimate.zero
+      return Report.new([] of Entry, 0_i64, VramEstimate.zero) if file_paths.empty?
 
-      file_paths.each do |path|
-        info = Luster.inspect_file(path)
-        vram = VramEstimate.from_image_info(info)
-        entries << Entry.new(info, vram)
-        total_disk += info.file_size
-        total_vram = total_vram + vram
+      entries = Array(Entry?).new(file_paths.size, nil)
+      worker_count = Math.max(1, Math.min(jobs, file_paths.size))
+
+      if worker_count <= 1 || file_paths.size <= 1
+        file_paths.each_with_index do |path, idx|
+          entries[idx] = inspect_single(path, include_unmatched)
+        end
+      else
+        queue = Channel({Int32, String}).new(file_paths.size)
+        done = Channel({Int32, Entry?, Exception?}).new(file_paths.size)
+        file_paths.each_with_index { |path, idx| queue.send({idx, path}) }
+        queue.close
+
+        worker_count.times do
+          spawn do
+            while item = queue.receive?
+              idx, path = item
+              begin
+                done.send({idx, inspect_single(path, include_unmatched), nil})
+              rescue ex : Exception
+                done.send({idx, nil, ex})
+              end
+            end
+          end
+        end
+
+        first_err : Exception? = nil
+        file_paths.size.times do
+          idx, entry, err = done.receive
+          if err
+            first_err ||= err
+          else
+            entries[idx] = entry
+          end
+        end
+        if err = first_err
+          raise err
+        end
       end
 
-      Report.new(entries, total_disk, total_vram)
+      final_entries = entries.compact
+      total_disk = 0_i64
+      total_vram = VramEstimate.zero
+      final_entries.each do |entry|
+        total_disk += entry.file_size
+        total_vram = total_vram + entry.vram
+      end
+
+      Report.new(final_entries, total_disk, total_vram)
+    end
+
+    private def self.inspect_single(path : String, include_unmatched : Bool) : Entry
+      info = Luster.inspect_file(path)
+      vram = VramEstimate.from_image_info(info)
+      _, slot = PBR::Detector.classify(path)
+      effective_slot = (slot.unknown? && include_unmatched) ? PBR::Slot::Data : slot
+      Entry.new(info, vram, role: effective_slot.label)
     end
 
     private def self.scan_dir(dir : String, recursive : Bool, collected : Array(String)) : Nil

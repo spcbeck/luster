@@ -12,10 +12,19 @@ module Luster
       Emissive
       Height
       ORM
+      Data
       Unknown
 
       def normal? : Bool
         self == NormalGL || self == NormalDX
+      end
+
+      def orm? : Bool
+        self == ORM || self == AO || self == Roughness || self == Glossiness || self == Metallic
+      end
+
+      def data? : Bool
+        self == Data
       end
 
       def srgb? : Bool
@@ -38,6 +47,7 @@ module Luster
         in Emissive   then "emissive"
         in Height     then "height"
         in ORM        then "orm"
+        in Data       then "data"
         in Unknown    then "unknown"
         end
       end
@@ -58,6 +68,7 @@ module Luster
         {"displacement", Slot::Height},
         {"glossiness", Slot::Glossiness},
         {"base_color", Slot::Albedo},
+        {"base-color", Slot::Albedo},
         {"roughness", Slot::Roughness},
         {"metalness", Slot::Metallic},
         {"normal_dx", Slot::NormalDX},
@@ -85,6 +96,7 @@ module Luster
         {"bump", Slot::Height},
         {"disp", Slot::Height},
         {"diff", Slot::Albedo},
+        {"data", Slot::Data},
         {"col", Slot::Albedo},
         {"nrm", Slot::NormalGL},
         {"nor", Slot::NormalGL},
@@ -97,8 +109,9 @@ module Luster
 
       DELIMITERS = {'_', '-', '.', ' '}
 
-      # Classifies a filename into `{material_stem, Slot}`.
-      def self.classify(filename : String) : {String, Slot}
+      # Classifies a filename into `{material_stem, Slot, bare?}`, where `bare?` is true
+      # if the basename had no prefix before the role keyword (e.g. `normal.png`).
+      def self.classify_detailed(filename : String) : {String, Slot, Bool}
         base = File.basename(filename, File.extname(filename))
         lower = base.downcase
 
@@ -106,48 +119,112 @@ module Luster
           next unless lower.ends_with?(suffix)
           prefix_len = base.size - suffix.size
           if prefix_len == 0
-            return {base, slot}
+            return {base, slot, true}
           end
           delim = base[prefix_len - 1]
           if DELIMITERS.includes?(delim)
             stem = base[0...(prefix_len - 1)].rstrip("_-. ")
             stem = base[0...prefix_len] if stem.empty?
-            return {stem, slot}
+            return {stem, slot, false}
           end
         end
 
-        {base, Slot::Unknown}
+        {base, Slot::Unknown, false}
+      end
+
+      # Classifies a filename into `{material_stem, Slot}`.
+      def self.classify(filename : String) : {String, Slot}
+        stem, slot, _bare = classify_detailed(filename)
+        {stem, slot}
       end
 
       # Discovers PBR material sets in `dir` grouped by material stem.
       # When `recursive` is true, subdirectories are traversed and nested stems
       # are prefixed with their forward-slash relative directory path.
-      def self.discover_sets(dir : String, recursive : Bool = false) : Array(Set)
+      # When `include_unmatched` is true, unrecognized raster files are discovered as
+      # generic linear `Slot::Data` sets.
+      def self.discover_sets(dir : String, recursive : Bool = false, include_unmatched : Bool = false) : Array(Set)
         raise Error.new("Directory '#{dir}' does not exist") unless Dir.exists?(dir)
 
-        groups = Hash(String, Hash(Slot, String)).new { |hash, key| hash[key] = {} of Slot => String }
-        scan_sets(dir, "", recursive, groups)
-
-        groups.keys.sort!.map do |name|
-          Set.new(name: name, slots: groups[name])
-        end
+        discovered = [] of Set
+        scan_sets(dir, "", recursive, include_unmatched, discovered)
+        discovered.sort_by!(&.name)
       end
 
-      private def self.scan_sets(dir : String, rel_prefix : String, recursive : Bool, groups : Hash(String, Hash(Slot, String))) : Nil
+      private def self.scan_sets(
+        dir : String,
+        rel_prefix : String,
+        recursive : Bool,
+        include_unmatched : Bool,
+        discovered : Array(Set),
+      ) : Nil
+        named_groups = Hash(String, Hash(Slot, String)).new { |hash, key| hash[key] = {} of Slot => String }
+        bare_slots = {} of Slot => String
+        unmatched = [] of {String, String}
+
         Dir.children(dir).sort.each do |entry|
           next if entry.starts_with?('.')
           path = File.join(dir, entry)
           if File.directory?(path)
             if recursive
               next_prefix = rel_prefix.empty? ? entry : "#{rel_prefix}/#{entry}"
-              scan_sets(path, next_prefix, true, groups)
+              scan_sets(path, next_prefix, true, include_unmatched, discovered)
             end
           elsif File.file?(path) && Format.from_extension?(path)
-            stem, slot = classify(entry)
-            next if slot.unknown?
-            key = rel_prefix.empty? ? stem : "#{rel_prefix}/#{stem}"
-            groups[key][slot] ||= path
+            stem, slot, bare = classify_detailed(entry)
+            if slot.unknown?
+              unmatched << {stem, path} if include_unmatched
+            elsif bare
+              bare_slots[slot] ||= path
+            else
+              key = rel_prefix.empty? ? stem : "#{rel_prefix}/#{stem}"
+              named_groups[key][slot] ||= path
+            end
           end
+        end
+
+        if !named_groups.empty?
+          shared_normal_slot : Slot? = nil
+          shared_normal_path : String? = nil
+          if p = bare_slots[Slot::NormalGL]?
+            shared_normal_slot = Slot::NormalGL
+            shared_normal_path = p
+          elsif p = bare_slots[Slot::NormalDX]?
+            shared_normal_slot = Slot::NormalDX
+            shared_normal_path = p
+          end
+
+          attached_shared = false
+          named_groups.keys.sort!.each do |name|
+            slots = named_groups[name]
+            shared = ::Set(Slot).new
+            if (ns = shared_normal_slot) && (np = shared_normal_path) && !slots.has_key?(Slot::NormalGL) && !slots.has_key?(Slot::NormalDX)
+              slots[ns] = np
+              shared << ns
+              attached_shared = true
+            end
+            discovered << Set.new(name: name, slots: slots, shared_slots: shared)
+          end
+
+          bare_slots.keys.sort_by!(&.label).each do |slot|
+            path = bare_slots[slot]
+            if (slot == Slot::NormalGL || slot == Slot::NormalDX) && attached_shared && slot == shared_normal_slot
+              next
+            end
+            stem = File.basename(path, File.extname(path))
+            key = rel_prefix.empty? ? stem : "#{rel_prefix}/#{stem}"
+            discovered << Set.new(name: key, slots: {slot => path}, preserve_filename: true)
+          end
+        elsif !bare_slots.empty?
+          folder_stem = File.basename(File.expand_path(dir))
+          folder_stem = "material" if folder_stem.empty? || folder_stem == "/"
+          key = rel_prefix.empty? ? folder_stem : "#{rel_prefix}/#{folder_stem}"
+          discovered << Set.new(name: key, slots: bare_slots)
+        end
+
+        unmatched.each do |stem, path|
+          key = rel_prefix.empty? ? stem : "#{rel_prefix}/#{stem}"
+          discovered << Set.new(name: key, slots: {Slot::Data => path}, preserve_filename: true)
         end
       end
     end

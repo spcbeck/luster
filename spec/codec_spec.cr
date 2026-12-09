@@ -13,6 +13,7 @@ describe Luster::Codec do
     info.width.should eq(4)
     info.height.should eq(4)
     info.power_of_two?.should be_true
+    info.lossless?.should be_true
 
     decoded = Luster.decode(IO::Memory.new(bytes), color_space: Luster::ColorSpace::Linear)
     r0, g0, b0, a0 = decoded.pixel(0, 0)
@@ -61,6 +62,7 @@ describe Luster::Codec do
     jpg_info.width.should eq(8)
     jpg_info.height.should eq(8)
     jpg_info.has_alpha?.should be_false
+    jpg_info.lossless?.should be_false
 
     decoded_jpg = Luster.decode(jpg_bytes, color_space: Luster::ColorSpace::SRGB)
     decoded_jpg.width.should eq(8)
@@ -78,6 +80,7 @@ describe Luster::Codec do
     tga_info.width.should eq(4)
     tga_info.height.should eq(2)
     tga_info.has_alpha?.should be_true
+    tga_info.lossless?.should be_true
 
     decoded = Luster.decode(raw_tga, color_space: Luster::ColorSpace::Linear, filename: "test.tga")
     r0, g0, b0, a0 = decoded.pixel(0, 0)
@@ -175,6 +178,7 @@ describe Luster::Codec do
     vp8_info.height.should eq(512)
     vp8_info.channels.should eq(3)
     vp8_info.has_alpha?.should be_false
+    vp8_info.lossless?.should be_false
 
     # Lossless VP8L (opaque 64x32 and alpha 128x64)
     {false, true}.each do |alpha|
@@ -196,6 +200,7 @@ describe Luster::Codec do
       info.height.should eq(h.to_i32)
       info.has_alpha?.should eq(alpha)
       info.channels.should eq(alpha ? 4 : 3)
+      info.lossless?.should be_true
     end
 
     # Extended VP8X (opaque 256x128 and alpha 512x256)
@@ -222,6 +227,52 @@ describe Luster::Codec do
       info.height.should eq(h_m1 + 1)
       info.has_alpha?.should eq(alpha)
       info.channels.should eq(alpha ? 4 : 3)
+      info.lossless?.should be_false
+    end
+
+    # VP8X + VP8L extended container with alpha decodes in pure Crystal and inspects as lossless
+    alpha_img = Luster::Image.new(8, 8, Luster::ColorSpace::SRGB)
+    8.times do |y|
+      8.times do |x|
+        alpha_img.set_pixel(x, y, x / 7.0_f32, y / 7.0_f32, 0.5_f32, (x + y).even? ? 1.0_f32 : 0.4_f32)
+      end
+    end
+    vp8x_vp8l_io = IO::Memory.new
+    CrImage::WEBP.write(
+      vp8x_vp8l_io,
+      Luster::Codec::CrImageAdapter.to_nrgba(alpha_img),
+      CrImage::WEBP::Options.new(use_extended_format: true, quality: 100)
+    )
+    vp8x_vp8l_bytes = vp8x_vp8l_io.to_slice
+    String.new(vp8x_vp8l_bytes[12, 4]).should eq("VP8X")
+    vp8x_vp8l_info = Luster.inspect(vp8x_vp8l_bytes)
+    vp8x_vp8l_info.lossless?.should be_true
+    vp8x_vp8l_info.has_alpha?.should be_true
+    vp8x_decoded = Luster.decode(vp8x_vp8l_bytes, color_space: Luster::ColorSpace::SRGB)
+    vp8x_decoded.width.should eq(8)
+    vp8x_decoded.height.should eq(8)
+    vp8x_decoded.pixel(0, 1)[3].should be_close(0.4_f32, 1e-2_f32)
+
+    # inspect_file falls back past 64 KB ICCP chunk in VP8X to detect VP8L lossless accurately
+    SpecFixtures.with_temp_dir do |dir|
+      iccp_len = 66000
+      vp8l_payload_len = IO::ByteFormat::LittleEndian.decode(UInt32, vp8x_vp8l_bytes[34, 4])
+      vp8l_chunk = vp8x_vp8l_bytes[30, 8 + vp8l_payload_len.to_i32 + (vp8l_payload_len.odd? ? 1 : 0)]
+      padded_vp8x = IO::Memory.new
+      padded_vp8x.write("RIFF".to_slice)
+      IO::ByteFormat::LittleEndian.encode((4 + 18 + 8 + iccp_len + vp8l_chunk.size).to_u32, padded_vp8x)
+      padded_vp8x.write("WEBP".to_slice)
+      padded_vp8x.write(vp8x_vp8l_bytes[12, 18])
+      padded_vp8x.write("ICCP".to_slice)
+      IO::ByteFormat::LittleEndian.encode(iccp_len.to_u32, padded_vp8x)
+      padded_vp8x.write(Bytes.new(iccp_len, 0_u8))
+      padded_vp8x.write(vp8l_chunk)
+
+      iccp_path = File.join(dir, "iccp_lossless.webp")
+      File.write(iccp_path, padded_vp8x.to_slice)
+      iccp_info = Luster.inspect_file(iccp_path)
+      iccp_info.format.should eq(Luster::Format::WebP)
+      iccp_info.lossless?.should be_true
     end
 
     # Truncated and unsupported WebP raise FormatError
@@ -558,5 +609,137 @@ describe Luster::Codec do
     end
     photo_webp = Luster.encode(photo, format: Luster::Format::WebP, quality: 100)
     (photo_webp[25] & 0x07_u8).should_not eq(0x07_u8)
+  end
+
+  it "encodes true lossy VP8 WebP when cwebp is available, preserves bit-exact VP8L for lossless, and falls back cleanly" do
+    # Bit-exact lossless via quality: 100 and via lossless: true (even with quality < 100)
+    exact_img = Luster::Image.new(32, 32, Luster::ColorSpace::SRGB)
+    32.times do |y|
+      32.times do |x|
+        exact_img.set_pixel(x, y, x / 31.0_f32, y / 31.0_f32, ((x ^ y) & 15) / 15.0_f32, (x + y).even? ? 1.0_f32 : 0.6_f32)
+      end
+    end
+
+    [
+      Luster.encode(exact_img, format: Luster::Format::WebP, quality: 100),
+      Luster.encode(exact_img, format: Luster::Format::WebP, lossless: true),
+      Luster.encode(exact_img, format: Luster::Format::WebP, quality: 75, lossless: true),
+    ].each do |lossless_bytes|
+      info = Luster.inspect(lossless_bytes)
+      info.format.should eq(Luster::Format::WebP)
+      info.lossless?.should be_true
+      decoded = Luster.decode(lossless_bytes, color_space: Luster::ColorSpace::SRGB)
+      decoded.width.should eq(32)
+      decoded.height.should eq(32)
+      32.times do |y|
+        32.times do |x|
+          r0, g0, b0, a0 = exact_img.pixel(x, y)
+          r1, g1, b1, a1 = decoded.pixel(x, y)
+          (r1 - r0).abs.should be <= 1e-2_f32
+          (g1 - g0).abs.should be <= 1e-2_f32
+          (b1 - b0).abs.should be <= 1e-2_f32
+          (a1 - a0).abs.should be <= 1e-2_f32
+        end
+      end
+    end
+
+    if Luster::Codec::WebP.cwebp_available? && Luster::Codec::WebP.dwebp_available?
+      # Photographic/gradient 256x256 RGB image: lossy VP8 should be dramatically smaller than lossless VP8L
+      w = 256
+      h = 256
+      photo = Luster::Image.new(w, h, Luster::ColorSpace::SRGB)
+      rng = Random.new(2026)
+      h.times do |y|
+        w.times do |x|
+          r = (0.5 + 0.4 * Math.sin(x * 0.04) + (rng.rand - 0.5) * 0.08).to_f32.clamp(0.0_f32, 1.0_f32)
+          g = (0.5 + 0.4 * Math.cos(y * 0.04) + (rng.rand - 0.5) * 0.08).to_f32.clamp(0.0_f32, 1.0_f32)
+          b = (((x + y).to_f64 / (w + h)) * 0.9 + (rng.rand - 0.5) * 0.06).to_f32.clamp(0.0_f32, 1.0_f32)
+          photo.set_pixel(x, y, r, g, b, 1.0_f32)
+        end
+      end
+
+      lossless_vp8l = Luster.encode(photo, format: Luster::Format::WebP, quality: 100)
+      lossy_auto = Luster.encode(photo, format: Luster::Format::WebP, quality: 90)
+      lossy_forced = Luster.encode(photo, format: Luster::Format::WebP, quality: 100, lossless: false)
+
+      lossy_auto.size.should be < (lossless_vp8l.size // 2)
+      lossy_forced.size.should be < lossless_vp8l.size
+
+      auto_info = Luster.inspect(lossy_auto)
+      auto_info.format.should eq(Luster::Format::WebP)
+      auto_info.width.should eq(w)
+      auto_info.height.should eq(h)
+      auto_info.has_alpha?.should be_false
+      auto_info.lossless?.should be_false
+
+      forced_info = Luster.inspect(lossy_forced)
+      forced_info.lossless?.should be_false
+
+      dec_auto = Luster.decode(lossy_auto, color_space: Luster::ColorSpace::SRGB)
+      dec_auto.width.should eq(w)
+      dec_auto.height.should eq(h)
+      r0, g0, b0, a0 = photo.pixel(128, 128)
+      r1, g1, b1, a1 = dec_auto.pixel(128, 128)
+      (r1 - r0).abs.should be <= 0.1_f32
+      (g1 - g0).abs.should be <= 0.1_f32
+      (b1 - b0).abs.should be <= 0.1_f32
+      a1.should be_close(a0, 1e-4_f32)
+
+      # Alpha lossy WebP (VP8X + ALPH + VP8)
+      alpha_grad = Luster::Image.new(128, 128, Luster::ColorSpace::SRGB)
+      128.times do |y|
+        128.times do |x|
+          r = (x / 127.0_f32)
+          g = (y / 127.0_f32)
+          b = 0.4_f32
+          a = ((x + y) / 254.0_f32).clamp(0.1_f32, 1.0_f32)
+          alpha_grad.set_pixel(x, y, r, g, b, a)
+        end
+      end
+
+      SpecFixtures.with_temp_dir do |dir|
+        alpha_webp_path = File.join(dir, "alpha_lossy.webp")
+        Luster.write(alpha_webp_path, alpha_grad, format: Luster::Format::WebP, quality: 90)
+        alpha_info = Luster.inspect_file(alpha_webp_path)
+        alpha_info.format.should eq(Luster::Format::WebP)
+        alpha_info.width.should eq(128)
+        alpha_info.height.should eq(128)
+        alpha_info.has_alpha?.should be_true
+        alpha_info.lossless?.should be_false
+
+        dec_alpha = Luster.read(alpha_webp_path, color_space: Luster::ColorSpace::SRGB)
+        dec_alpha.width.should eq(128)
+        dec_alpha.height.should eq(128)
+        ar0, ag0, ab0, aa0 = alpha_grad.pixel(64, 64)
+        ar1, ag1, ab1, aa1 = dec_alpha.pixel(64, 64)
+        (ar1 - ar0).abs.should be <= 0.1_f32
+        (ag1 - ag0).abs.should be <= 0.1_f32
+        (ab1 - ab0).abs.should be <= 0.1_f32
+        (aa1 - aa0).abs.should be <= 0.05_f32
+      end
+    end
+
+    # Missing cwebp on PATH: auto mode falls back cleanly to VP8L; explicit lossless: false raises FormatError
+    orig_path = ENV["PATH"]?
+    begin
+      ENV["PATH"] = ""
+      fallback_bytes = Luster.encode(exact_img, format: Luster::Format::WebP, quality: 80)
+      fallback_info = Luster.inspect(fallback_bytes)
+      fallback_info.format.should eq(Luster::Format::WebP)
+      fallback_info.lossless?.should be_true
+      dec_fallback = Luster.decode(fallback_bytes, color_space: Luster::ColorSpace::SRGB)
+      dec_fallback.width.should eq(32)
+      dec_fallback.height.should eq(32)
+
+      expect_raises(Luster::FormatError) do
+        Luster.encode(exact_img, format: Luster::Format::WebP, quality: 80, lossless: false)
+      end
+    ensure
+      if orig_path
+        ENV["PATH"] = orig_path
+      else
+        ENV.delete("PATH")
+      end
+    end
   end
 end

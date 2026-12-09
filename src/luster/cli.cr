@@ -19,13 +19,13 @@ module Luster
 
       Commands:
         inspect   Inspect image metadata and estimated GPU VRAM usage
-        check     Lint textures against size, POT, VRAM, and Godot 4 .import budgets
+        check     Lint textures against budgets, Godot 4 .import hygiene, and PBR channel/normal quality
         pack      Channel-pack or swizzle maps (including --orm for Godot 4 / glTF 2.0)
         normal    Flip Y, renormalize, convert height->normal, or RNM detail blend
-        resize    Linear-space separable resizing with normal-safe and bleed modes
+        resize    Linear-space resizing (single-file or parallel batch/--in-place with per-slot caps)
         bleed     Dilate RGB into transparent pixels to prevent dark fringe halos
-        cook      Batch-compile PBR texture sets (folder auto-detect or luster.yml)
-        mips      Generate linear-space mipmap chains, mip strips, or KTX2/DDS containers
+        cook      Batch-compile PBR texture sets (folder auto-detect, glob rules, --in-place, or luster.yml)
+        mips      Generate linear-space mipmap chains, mip strips, or KTX2/DDS containers (with BasisU --ktx2-mode)
         sky       Convert equirectangular <-> cubemap/cross/strip, adjust HDR exposure/tonemap (alias: cube)
 
       Options:

@@ -1,5 +1,7 @@
 require "spec"
 require "file_utils"
+require "compress/zlib"
+require "digest/crc32"
 require "../src/luster"
 require "../src/luster/cli"
 
@@ -96,5 +98,69 @@ module SpecFixtures
       1.0_f32,
       Luster::ColorSpace::Linear
     )
+  end
+
+  # Generates a smooth Gaussian bump heightfield for normal-map curl orientation tests.
+  def self.gaussian_bump_height(size : Int32 = 32) : Luster::Image
+    img = Luster::Image.new(size, size, Luster::ColorSpace::Linear)
+    half = size.to_f64 * 0.5
+    sigma = size.to_f64 / 5.0
+    size.times do |y|
+      size.times do |x|
+        dx = (x.to_f64 - half) / sigma
+        dy = (y.to_f64 - half) / sigma
+        v = Math.exp(-(dx * dx + dy * dy)).to_f32
+        img.set_pixel(x, y, v, v, v, 1.0_f32)
+      end
+    end
+    img
+  end
+
+  # Writes a genuine 8-bit 4-channel RGBA PNG (`color_type=6`), preserving the alpha channel
+  # even when all pixels have `a = 255` (unlike `CrImage::PNG` which optimizes opaque images to RGB).
+  def self.write_rgba_png(path : String, width : Int32, height : Int32, r : UInt8, g : UInt8, b : UInt8, a : UInt8 = 255_u8) : Nil
+    Luster.mkdir_p(File.dirname(path))
+
+    ihdr = IO::Memory.new
+    IO::ByteFormat::BigEndian.encode(width.to_u32, ihdr)
+    IO::ByteFormat::BigEndian.encode(height.to_u32, ihdr)
+    ihdr.write_byte(8_u8) # bit depth
+    ihdr.write_byte(6_u8) # color type: RGBA
+    ihdr.write_byte(0_u8) # compression
+    ihdr.write_byte(0_u8) # filter
+    ihdr.write_byte(0_u8) # interlace
+
+    raw_scanlines = IO::Memory.new
+    height.times do
+      raw_scanlines.write_byte(0_u8) # filter type 0
+      width.times do
+        raw_scanlines.write_byte(r)
+        raw_scanlines.write_byte(g)
+        raw_scanlines.write_byte(b)
+        raw_scanlines.write_byte(a)
+      end
+    end
+
+    idat_io = IO::Memory.new
+    Compress::Zlib::Writer.open(idat_io) do |writer|
+      writer.write(raw_scanlines.to_slice)
+    end
+
+    png = IO::Memory.new
+    png.write(Luster::Codec::PNG_MAGIC)
+    write_png_chunk(png, "IHDR", ihdr.to_slice)
+    write_png_chunk(png, "IDAT", idat_io.to_slice)
+    write_png_chunk(png, "IEND", Bytes.empty)
+    File.write(path, png.to_slice)
+  end
+
+  private def self.write_png_chunk(io : IO, chunk_type : String, data : Bytes) : Nil
+    IO::ByteFormat::BigEndian.encode(data.size.to_u32, io)
+    type_bytes = chunk_type.to_slice
+    io.write(type_bytes)
+    io.write(data) unless data.empty?
+    crc = Digest::CRC32.checksum(type_bytes)
+    crc = Digest::CRC32.update(data, crc) unless data.empty?
+    IO::ByteFormat::BigEndian.encode(crc, io)
   end
 end
