@@ -84,15 +84,33 @@ module Luster
 
         out_img = Image.new(out_w, out_h, cubemap.color_space)
         dst = out_img.pixels
+        inv_w = 1.0 / out_w.to_f64
+        inv_h = 1.0 / out_h.to_f64
+
+        cos_theta = Slice(Float64).new(out_w) do |x|
+          u = (x.to_f64 + 0.5) * inv_w
+          theta = (u - 0.5) * 2.0 * Math::PI
+          Math.cos(theta)
+        end
+        sin_theta = Slice(Float64).new(out_w) do |x|
+          u = (x.to_f64 + 0.5) * inv_w
+          theta = (u - 0.5) * 2.0 * Math::PI
+          Math.sin(theta)
+        end
 
         out_h.times do |y|
-          v = (y.to_f64 + 0.5) / out_h.to_f64
+          v = (y.to_f64 + 0.5) * inv_h
+          phi = v * Math::PI
+          sin_phi = Math.sin(phi)
+          dy = Math.cos(phi)
+          row_off = y * out_w * 4
+
           out_w.times do |x|
-            u = (x.to_f64 + 0.5) / out_w.to_f64
-            dx, dy, dz = equirect_uv_to_dir(u, v)
+            dx = sin_phi * cos_theta.unsafe_fetch(x)
+            dz = sin_phi * sin_theta.unsafe_fetch(x)
             face_idx, fu, fv = dir_to_face_uv(dx, dy, dz)
             r, g, b, a = sample_bilinear_clamped(cubemap[face_idx], (fu + 1.0) * 0.5, (fv + 1.0) * 0.5)
-            d_idx = (y * out_w + x) * 4
+            d_idx = row_off + x * 4
             dst[d_idx] = r
             dst[d_idx + 1] = g
             dst[d_idx + 2] = b
@@ -174,12 +192,11 @@ module Luster
         end
       end
 
-      # Scales linear radiance by `2^stops`, preserving alpha and HDR dynamic range.
-      def self.adjust_exposure(image : Image, stops : Float32) : Image
+      # Scales linear radiance in-place by `2^stops`, preserving alpha and HDR dynamic range.
+      def self.adjust_exposure!(image : Image, stops : Float32) : Image
         scale = (2.0_f64 ** stops.to_f64).to_f32
-        result = image.clone
-        pix = result.pixels
-        total = result.width * result.height
+        pix = image.pixels
+        total = image.width * image.height
         i = 0
         while i < total
           idx = i * 4
@@ -188,43 +205,53 @@ module Luster
           pix[idx + 2] *= scale
           i += 1
         end
-        result
+        image
+      end
+
+      # Scales linear radiance by `2^stops`, preserving alpha and HDR dynamic range.
+      def self.adjust_exposure(image : Image, stops : Float32) : Image
+        adjust_exposure!(image.clone, stops)
+      end
+
+      # Tone-maps linear/HDR values in-place into `[0, 1]` and sets output color space to `SRGB` (unless `ToneMap::None`).
+      def self.tonemap!(image : Image, mode : ToneMap = ToneMap::ACES) : Image
+        return image if mode.none?
+
+        image.color_space = ColorSpace::SRGB
+        pix = image.pixels
+        total = image.width * image.height
+        i = 0
+
+        case mode
+        in ToneMap::Reinhard
+          while i < total
+            idx = i * 4
+            3.times do |ch|
+              x = Math.max(0.0_f64, pix[idx + ch].to_f64)
+              pix[idx + ch] = (x / (1.0 + x)).to_f32
+            end
+            i += 1
+          end
+        in ToneMap::ACES
+          # Krzysztof Narkowicz ACES fitted curve
+          while i < total
+            idx = i * 4
+            3.times do |ch|
+              x = Math.max(0.0_f64, pix[idx + ch].to_f64)
+              pix[idx + ch] = ((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14)).clamp(0.0, 1.0).to_f32
+            end
+            i += 1
+          end
+        in ToneMap::None
+          # Handled above
+        end
+
+        image
       end
 
       # Tone-maps linear/HDR values into `[0, 1]` and sets output color space to `SRGB` (unless `ToneMap::None`).
       def self.tonemap(image : Image, mode : ToneMap = ToneMap::ACES) : Image
-        return image.clone if mode.none?
-
-        result = image.clone
-        result.color_space = ColorSpace::SRGB
-        pix = result.pixels
-        total = result.width * result.height
-
-        i = 0
-        while i < total
-          idx = i * 4
-          3.times do |ch|
-            x = Math.max(0.0_f64, pix[idx + ch].to_f64)
-            mapped = case mode
-                     in ToneMap::Reinhard
-                       x / (1.0 + x)
-                     in ToneMap::ACES
-                       # Krzysztof Narkowicz ACES fitted curve
-                       a = 2.51
-                       b = 0.03
-                       c = 2.43
-                       d = 0.59
-                       e = 0.14
-                       ((x * (a * x + b)) / (x * (c * x + d) + e)).clamp(0.0, 1.0)
-                     in ToneMap::None
-                       x.clamp(0.0, 1.0)
-                     end
-            pix[idx + ch] = mapped.to_f32
-          end
-          i += 1
-        end
-
-        result
+        tonemap!(image.clone, mode)
       end
 
       # Standard right-handed OpenGL/KTX2/DDS cubemap face direction mapping.
@@ -290,6 +317,7 @@ module Luster
       private def self.sample_bilinear_equirect(img : Image, u : Float64, v : Float64) : {Float32, Float32, Float32, Float32}
         w = img.width
         h = img.height
+        pix = img.pixels
         fx = u * w.to_f64 - 0.5
         fy = v * h.to_f64 - 0.5
 
@@ -303,17 +331,15 @@ module Luster
         y0_c = y0.clamp(0, h - 1)
         y1_c = (y0 + 1).clamp(0, h - 1)
 
-        p00 = img.pixel(x0_w, y0_c)
-        p10 = img.pixel(x1_w, y0_c)
-        p01 = img.pixel(x0_w, y1_c)
-        p11 = img.pixel(x1_w, y1_c)
-
-        bilerp(p00, p10, p01, p11, tx, ty)
+        r0 = y0_c * w
+        r1 = y1_c * w
+        bilerp_slices(pix, (r0 + x0_w) * 4, (r0 + x1_w) * 4, (r1 + x0_w) * 4, (r1 + x1_w) * 4, tx, ty)
       end
 
       private def self.sample_bilinear_clamped(img : Image, u : Float64, v : Float64) : {Float32, Float32, Float32, Float32}
         w = img.width
         h = img.height
+        pix = img.pixels
         fx = u * w.to_f64 - 0.5
         fy = v * h.to_f64 - 0.5
 
@@ -322,19 +348,22 @@ module Luster
         tx = (fx - x0.to_f64).to_f32
         ty = (fy - y0.to_f64).to_f32
 
-        p00 = img.sample_clamped(x0, y0)
-        p10 = img.sample_clamped(x0 + 1, y0)
-        p01 = img.sample_clamped(x0, y0 + 1)
-        p11 = img.sample_clamped(x0 + 1, y0 + 1)
+        x0_c = x0.clamp(0, w - 1)
+        x1_c = (x0 + 1).clamp(0, w - 1)
+        y0_c = y0.clamp(0, h - 1)
+        y1_c = (y0 + 1).clamp(0, h - 1)
 
-        bilerp(p00, p10, p01, p11, tx, ty)
+        r0 = y0_c * w
+        r1 = y1_c * w
+        bilerp_slices(pix, (r0 + x0_c) * 4, (r0 + x1_c) * 4, (r1 + x0_c) * 4, (r1 + x1_c) * 4, tx, ty)
       end
 
-      private def self.bilerp(
-        p00 : {Float32, Float32, Float32, Float32},
-        p10 : {Float32, Float32, Float32, Float32},
-        p01 : {Float32, Float32, Float32, Float32},
-        p11 : {Float32, Float32, Float32, Float32},
+      private def self.bilerp_slices(
+        pix : Slice(Float32),
+        i00 : Int32,
+        i10 : Int32,
+        i01 : Int32,
+        i11 : Int32,
         tx : Float32,
         ty : Float32,
       ) : {Float32, Float32, Float32, Float32}
@@ -345,10 +374,10 @@ module Luster
         w01 = itx * ty
         w11 = tx * ty
         {
-          p00[0] * w00 + p10[0] * w10 + p01[0] * w01 + p11[0] * w11,
-          p00[1] * w00 + p10[1] * w10 + p01[1] * w01 + p11[1] * w11,
-          p00[2] * w00 + p10[2] * w10 + p01[2] * w01 + p11[2] * w11,
-          p00[3] * w00 + p10[3] * w10 + p01[3] * w01 + p11[3] * w11,
+          pix.unsafe_fetch(i00) * w00 + pix.unsafe_fetch(i10) * w10 + pix.unsafe_fetch(i01) * w01 + pix.unsafe_fetch(i11) * w11,
+          pix.unsafe_fetch(i00 + 1) * w00 + pix.unsafe_fetch(i10 + 1) * w10 + pix.unsafe_fetch(i01 + 1) * w01 + pix.unsafe_fetch(i11 + 1) * w11,
+          pix.unsafe_fetch(i00 + 2) * w00 + pix.unsafe_fetch(i10 + 2) * w10 + pix.unsafe_fetch(i01 + 2) * w01 + pix.unsafe_fetch(i11 + 2) * w11,
+          pix.unsafe_fetch(i00 + 3) * w00 + pix.unsafe_fetch(i10 + 3) * w10 + pix.unsafe_fetch(i01 + 3) * w01 + pix.unsafe_fetch(i11 + 3) * w11,
         }
       end
 

@@ -129,4 +129,13 @@ describe Luster::Transforms::Sky do
     roundtrip[5].pixel(0, 0)[0].should be_close(1.0_f32, 1e-6_f32)
     roundtrip[5].pixel(1, 1)[1].should be_close(1.0_f32, 1e-6_f32)
   end
+
+  it "supports in-place adjust_exposure! and tonemap!" do
+    hdr = Luster::Image.solid(2, 2, 4.0_f32, 2.0_f32, 1.0_f32, 1.0_f32, Luster::ColorSpace::HDR)
+    Luster::Transforms::Sky.adjust_exposure!(hdr, 1.0_f32)
+    hdr.pixel(0, 0)[0].should be_close(8.0_f32, 1e-4_f32)
+    Luster::Transforms::Sky.tonemap!(hdr, Luster::Transforms::Sky::ToneMap::Reinhard)
+    hdr.color_space.should eq(Luster::ColorSpace::SRGB)
+    hdr.pixel(0, 0)[0].should be_close(8.0_f32 / 9.0_f32, 1e-4_f32)
+  end
 end

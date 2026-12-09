@@ -27,12 +27,7 @@ module Luster
       end
 
       def self.encode(image : Image, io : IO, format : Format, quality : Int32 = 90, bit_depth : Int32 = 8) : Nil
-        unless bit_depth == 8 || bit_depth == 16
-          raise ValidationError.new("Unsupported bit depth #{bit_depth} (expected 8 or 16)")
-        end
-        if bit_depth == 16 && !format.png?
-          raise ValidationError.new("16-bit encoding is only supported for PNG format (got #{format.label})")
-        end
+        Codec.validate_bit_depth(format, bit_depth)
 
         case format
         when .png?
@@ -66,51 +61,125 @@ module Luster
         srgb = color_space.srgb?
         min_x = bounds.min.x
         min_y = bounds.min.y
+        rgb_lut = ColorSpace.u8_to_f32_lut(srgb)
+        alpha_lut = ColorSpace.u8_to_f32_lut(false)
 
         case cr_img
         when CrImage::NRGBA
           pix = cr_img.pix
           stride = cr_img.stride
-          rgb_lut = ColorSpace.u8_to_f32_lut(srgb)
-          alpha_lut = ColorSpace.u8_to_f32_lut(false)
           h.times do |y|
             row = y * stride
+            dst_row = y * w * 4
             w.times do |x|
               src = row + x * 4
-              dst = (y * w + x) * 4
+              dst = dst_row + x * 4
               pixels[dst] = rgb_lut.unsafe_fetch(pix[src].to_i32)
               pixels[dst + 1] = rgb_lut.unsafe_fetch(pix[src + 1].to_i32)
               pixels[dst + 2] = rgb_lut.unsafe_fetch(pix[src + 2].to_i32)
               pixels[dst + 3] = alpha_lut.unsafe_fetch(pix[src + 3].to_i32)
             end
           end
-        when CrImage::NRGBA64
+        when CrImage::RGBA
           pix = cr_img.pix
           stride = cr_img.stride
           h.times do |y|
             row = y * stride
+            dst_row = y * w * 4
+            w.times do |x|
+              src = row + x * 4
+              dst = dst_row + x * 4
+              a_b = pix[src + 3]
+              if a_b == 255_u8
+                pixels[dst] = rgb_lut.unsafe_fetch(pix[src].to_i32)
+                pixels[dst + 1] = rgb_lut.unsafe_fetch(pix[src + 1].to_i32)
+                pixels[dst + 2] = rgb_lut.unsafe_fetch(pix[src + 2].to_i32)
+                pixels[dst + 3] = 1.0_f32
+              elsif a_b == 0_u8
+                pixels[dst] = 0.0_f32
+                pixels[dst + 1] = 0.0_f32
+                pixels[dst + 2] = 0.0_f32
+                pixels[dst + 3] = 0.0_f32
+              else
+                inv_a = 1.0_f32 / a_b.to_f32
+                r = (pix[src].to_f32 * inv_a).clamp(0.0_f32, 1.0_f32)
+                g = (pix[src + 1].to_f32 * inv_a).clamp(0.0_f32, 1.0_f32)
+                b = (pix[src + 2].to_f32 * inv_a).clamp(0.0_f32, 1.0_f32)
+                pixels[dst] = srgb ? ColorSpace.srgb_to_linear(r) : r
+                pixels[dst + 1] = srgb ? ColorSpace.srgb_to_linear(g) : g
+                pixels[dst + 2] = srgb ? ColorSpace.srgb_to_linear(b) : b
+                pixels[dst + 3] = alpha_lut.unsafe_fetch(a_b.to_i32)
+              end
+            end
+          end
+        when CrImage::NRGBA64
+          pix = cr_img.pix
+          stride = cr_img.stride
+          inv_65535 = 1.0_f32 / 65535.0_f32
+          h.times do |y|
+            row = y * stride
+            dst_row = y * w * 4
             w.times do |x|
               src = row + x * 8
-              dst = (y * w + x) * 4
-              r = (pix[src].to_u16 << 8 | pix[src + 1].to_u16).to_f32 / 65535.0_f32
-              g = (pix[src + 2].to_u16 << 8 | pix[src + 3].to_u16).to_f32 / 65535.0_f32
-              b = (pix[src + 4].to_u16 << 8 | pix[src + 5].to_u16).to_f32 / 65535.0_f32
-              a = (pix[src + 6].to_u16 << 8 | pix[src + 7].to_u16).to_f32 / 65535.0_f32
+              dst = dst_row + x * 4
+              r = (pix[src].to_u16 << 8 | pix[src + 1].to_u16).to_f32 * inv_65535
+              g = (pix[src + 2].to_u16 << 8 | pix[src + 3].to_u16).to_f32 * inv_65535
+              b = (pix[src + 4].to_u16 << 8 | pix[src + 5].to_u16).to_f32 * inv_65535
+              a = (pix[src + 6].to_u16 << 8 | pix[src + 7].to_u16).to_f32 * inv_65535
               pixels[dst] = srgb ? ColorSpace.srgb_to_linear(r) : r
               pixels[dst + 1] = srgb ? ColorSpace.srgb_to_linear(g) : g
               pixels[dst + 2] = srgb ? ColorSpace.srgb_to_linear(b) : b
               pixels[dst + 3] = a
             end
           end
+        when CrImage::RGBA64
+          pix = cr_img.pix
+          stride = cr_img.stride
+          inv_65535 = 1.0_f32 / 65535.0_f32
+          h.times do |y|
+            row = y * stride
+            dst_row = y * w * 4
+            w.times do |x|
+              src = row + x * 8
+              dst = dst_row + x * 4
+              a16 = pix[src + 6].to_u16 << 8 | pix[src + 7].to_u16
+              if a16 == 65535_u16
+                r = (pix[src].to_u16 << 8 | pix[src + 1].to_u16).to_f32 * inv_65535
+                g = (pix[src + 2].to_u16 << 8 | pix[src + 3].to_u16).to_f32 * inv_65535
+                b = (pix[src + 4].to_u16 << 8 | pix[src + 5].to_u16).to_f32 * inv_65535
+                pixels[dst] = srgb ? ColorSpace.srgb_to_linear(r) : r
+                pixels[dst + 1] = srgb ? ColorSpace.srgb_to_linear(g) : g
+                pixels[dst + 2] = srgb ? ColorSpace.srgb_to_linear(b) : b
+                pixels[dst + 3] = 1.0_f32
+              elsif a16 == 0_u16
+                pixels[dst] = 0.0_f32
+                pixels[dst + 1] = 0.0_f32
+                pixels[dst + 2] = 0.0_f32
+                pixels[dst + 3] = 0.0_f32
+              else
+                r16 = (pix[src].to_u16 << 8 | pix[src + 1].to_u16).to_f32
+                g16 = (pix[src + 2].to_u16 << 8 | pix[src + 3].to_u16).to_f32
+                b16 = (pix[src + 4].to_u16 << 8 | pix[src + 5].to_u16).to_f32
+                inv_a = 1.0_f32 / a16.to_f32
+                r = (r16 * inv_a).clamp(0.0_f32, 1.0_f32)
+                g = (g16 * inv_a).clamp(0.0_f32, 1.0_f32)
+                b = (b16 * inv_a).clamp(0.0_f32, 1.0_f32)
+                pixels[dst] = srgb ? ColorSpace.srgb_to_linear(r) : r
+                pixels[dst + 1] = srgb ? ColorSpace.srgb_to_linear(g) : g
+                pixels[dst + 2] = srgb ? ColorSpace.srgb_to_linear(b) : b
+                pixels[dst + 3] = a16.to_f32 * inv_65535
+              end
+            end
+          end
         when CrImage::Gray
           pix = cr_img.pix
           stride = cr_img.stride
-          rgb_lut = ColorSpace.u8_to_f32_lut(srgb)
           h.times do |y|
             row = y * stride
+            dst_row = y * w * 4
             w.times do |x|
               lin = rgb_lut.unsafe_fetch(pix[row + x].to_i32)
-              dst = (y * w + x) * 4
+              dst = dst_row + x * 4
               pixels[dst] = lin
               pixels[dst + 1] = lin
               pixels[dst + 2] = lin
@@ -120,49 +189,100 @@ module Luster
         when CrImage::Gray16
           pix = cr_img.pix
           stride = cr_img.stride
+          inv_65535 = 1.0_f32 / 65535.0_f32
           h.times do |y|
             row = y * stride
+            dst_row = y * w * 4
             w.times do |x|
               src = row + x * 2
-              v = (pix[src].to_u16 << 8 | pix[src + 1].to_u16).to_f32 / 65535.0_f32
+              v = (pix[src].to_u16 << 8 | pix[src + 1].to_u16).to_f32 * inv_65535
               lin = srgb ? ColorSpace.srgb_to_linear(v) : v
-              dst = (y * w + x) * 4
+              dst = dst_row + x * 4
               pixels[dst] = lin
               pixels[dst + 1] = lin
               pixels[dst + 2] = lin
               pixels[dst + 3] = 1.0_f32
             end
           end
-        else
-          # CrImage::RGBA and general CrImage::Image types return premultiplied 16-bit RGBA from `.rgba`.
+        when CrImage::Paletted
+          palette = cr_img.palette
+          pal_count = palette.size
+          raise FormatError.new("Paletted image has empty palette") if pal_count == 0
+          pal_floats = Slice(Float32).new(pal_count * 4, 0.0_f32)
+          palette.each_with_index do |color, p_idx|
+            off = p_idx * 4
+            case color
+            when CrImage::Color::NRGBA
+              pal_floats[off] = rgb_lut.unsafe_fetch(color.r.to_i32)
+              pal_floats[off + 1] = rgb_lut.unsafe_fetch(color.g.to_i32)
+              pal_floats[off + 2] = rgb_lut.unsafe_fetch(color.b.to_i32)
+              pal_floats[off + 3] = alpha_lut.unsafe_fetch(color.a.to_i32)
+            else
+              cr_r, cr_g, cr_b, cr_a = color.rgba
+              r, g, b, a = decode_premul_16(cr_r, cr_g, cr_b, cr_a, srgb)
+              pal_floats[off] = r
+              pal_floats[off + 1] = g
+              pal_floats[off + 2] = b
+              pal_floats[off + 3] = a
+            end
+          end
+
+          pix = cr_img.pix
+          stride = cr_img.stride
           h.times do |y|
+            row = y * stride
+            dst_row = y * w * 4
+            w.times do |x|
+              pal_idx = pix[row + x].to_i32
+              raise FormatError.new("Palette index #{pal_idx} out of bounds (palette size #{pal_count})") if pal_idx >= pal_count
+              p_off = pal_idx * 4
+              dst = dst_row + x * 4
+              pixels[dst] = pal_floats.unsafe_fetch(p_off)
+              pixels[dst + 1] = pal_floats.unsafe_fetch(p_off + 1)
+              pixels[dst + 2] = pal_floats.unsafe_fetch(p_off + 2)
+              pixels[dst + 3] = pal_floats.unsafe_fetch(p_off + 3)
+            end
+          end
+        else
+          # General CrImage::Image fallback returns premultiplied 16-bit RGBA from `.rgba`.
+          h.times do |y|
+            dst_row = y * w * 4
             w.times do |x|
               cr_r, cr_g, cr_b, cr_a = cr_img.at(min_x + x, min_y + y).rgba
-              dst = (y * w + x) * 4
-              a = cr_a.to_f32 / 65535.0_f32
-              if cr_a == 0_u32
-                r = 0.0_f32
-                g = 0.0_f32
-                b = 0.0_f32
-              elsif cr_a == 65535_u32
-                r = cr_r.to_f32 / 65535.0_f32
-                g = cr_g.to_f32 / 65535.0_f32
-                b = cr_b.to_f32 / 65535.0_f32
-              else
-                inv_a = 1.0_f32 / a
-                r = ((cr_r.to_f32 / 65535.0_f32) * inv_a).clamp(0.0_f32, 1.0_f32)
-                g = ((cr_g.to_f32 / 65535.0_f32) * inv_a).clamp(0.0_f32, 1.0_f32)
-                b = ((cr_b.to_f32 / 65535.0_f32) * inv_a).clamp(0.0_f32, 1.0_f32)
-              end
-              pixels[dst] = srgb ? ColorSpace.srgb_to_linear(r) : r
-              pixels[dst + 1] = srgb ? ColorSpace.srgb_to_linear(g) : g
-              pixels[dst + 2] = srgb ? ColorSpace.srgb_to_linear(b) : b
+              r, g, b, a = decode_premul_16(cr_r, cr_g, cr_b, cr_a, srgb)
+              dst = dst_row + x * 4
+              pixels[dst] = r
+              pixels[dst + 1] = g
+              pixels[dst + 2] = b
               pixels[dst + 3] = a
             end
           end
         end
 
         Image.new(w, h, color_space, pixels)
+      end
+
+      private def self.decode_premul_16(cr_r : UInt32, cr_g : UInt32, cr_b : UInt32, cr_a : UInt32, srgb : Bool) : {Float32, Float32, Float32, Float32}
+        if cr_a == 0_u32
+          return {0.0_f32, 0.0_f32, 0.0_f32, 0.0_f32}
+        end
+        inv_65535 = 1.0_f32 / 65535.0_f32
+        a = cr_a.to_f32 * inv_65535
+        if cr_a == 65535_u32
+          r = cr_r.to_f32 * inv_65535
+          g = cr_g.to_f32 * inv_65535
+          b = cr_b.to_f32 * inv_65535
+        else
+          inv_a = 1.0_f32 / cr_a.to_f32
+          r = (cr_r.to_f32 * inv_a).clamp(0.0_f32, 1.0_f32)
+          g = (cr_g.to_f32 * inv_a).clamp(0.0_f32, 1.0_f32)
+          b = (cr_b.to_f32 * inv_a).clamp(0.0_f32, 1.0_f32)
+        end
+        if srgb
+          {ColorSpace.srgb_to_linear(r), ColorSpace.srgb_to_linear(g), ColorSpace.srgb_to_linear(b), a}
+        else
+          {r, g, b, a}
+        end
       end
 
       def self.to_nrgba(image : Image) : CrImage::NRGBA

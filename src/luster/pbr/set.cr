@@ -79,6 +79,79 @@ module Luster
       end
     end
 
+    # Optional overrides applied on top of manifest defaults/sets or directory cooking defaults.
+    struct CookOverrides
+      property target : Target?
+      property res_root : String?
+      property max_size : Int32?
+      property format : Format?
+      property quality : Int32?
+      property filter : Transforms::Resize::Filter?
+      property normal_convention : NormalConvention?
+      property bleed : Bool?
+      property bleed_radius : Int32?
+      property emit_material : Bool?
+      property strict : Bool?
+      property mips : Bool?
+      property pixel_format : GPUPixelFormat?
+      property supercompression : Codec::KTX2::Supercompression?
+      property bit_depth : Int32?
+
+      def initialize(
+        @target : Target? = nil,
+        @res_root : String? = nil,
+        @max_size : Int32? = nil,
+        @format : Format? = nil,
+        @quality : Int32? = nil,
+        @filter : Transforms::Resize::Filter? = nil,
+        @normal_convention : NormalConvention? = nil,
+        @bleed : Bool? = nil,
+        @bleed_radius : Int32? = nil,
+        @emit_material : Bool? = nil,
+        @strict : Bool? = nil,
+        @mips : Bool? = nil,
+        @pixel_format : GPUPixelFormat? = nil,
+        @supercompression : Codec::KTX2::Supercompression? = nil,
+        @bit_depth : Int32? = nil,
+      )
+      end
+
+      def to_cook_options(output_dir : String, force : Bool = false, jobs : Int32 = 4) : CookOptions
+        fmt = @format
+        q = @quality
+        flt = @filter
+        norm = @normal_convention
+        bld = @bleed
+        rad = @bleed_radius
+        emit = @emit_material
+        str = @strict
+        mps = @mips
+        sc = @supercompression
+        bd = @bit_depth
+
+        CookOptions.new(
+          output_dir: output_dir,
+          target: @target,
+          res_root: @res_root,
+          max_size: @max_size,
+          format: fmt.nil? ? Format::PNG : fmt,
+          quality: q.nil? ? 90 : q,
+          filter: flt.nil? ? Transforms::Resize::Filter::Lanczos : flt,
+          normal_convention: norm.nil? ? NormalConvention::Auto : norm,
+          bleed: bld.nil? ? false : bld,
+          bleed_radius: rad.nil? ? 8 : rad,
+          emit_material: emit.nil? ? true : emit,
+          strict: str.nil? ? false : str,
+          force: force,
+          jobs: jobs,
+          mips: mps.nil? ? false : mps,
+          pixel_format: @pixel_format,
+          supercompression: sc.nil? ? Codec::KTX2::Supercompression::None : sc,
+          bit_depth: bd.nil? ? 8 : bd
+        )
+      end
+    end
+
     # A grouped PBR material texture set.
     struct Set
       getter name : String
@@ -122,6 +195,11 @@ module Luster
 
         if options.mips? && !options.format.gpu_container?
           warnings << "Ignoring mips option for '#{set.name}' (format '#{options.format.label}' is not a GPU container; use ktx2 or dds)"
+        end
+        if !options.format.gpu_container? && (options.pixel_format || !options.supercompression.none?)
+          warnings << "Ignoring pixel_format/supercompression for '#{set.name}' (format '#{options.format.label}' is not a GPU container)"
+        elsif options.format.dds? && !options.supercompression.none?
+          warnings << "Ignoring supercompression '#{options.supercompression.label}' for '#{set.name}' (supercompression is only supported for ktx2)"
         end
 
         albedo_out : String? = nil
@@ -222,13 +300,13 @@ module Luster
       private def self.build_normal(set : Set, options : CookOptions) : Image?
         if gl_path = set[Slot::NormalGL]
           img = Luster.read(gl_path, color_space: ColorSpace::Linear)
-          img = Transforms::Normal.flip_y(img) if options.normal_convention.dx?
+          Transforms::Normal.flip_y!(img) if options.normal_convention.dx?
           return Transforms::Resize.call(img, max_size: options.max_size, filter: options.filter, normal_map: true)
         end
 
         if dx_path = set[Slot::NormalDX]
           img = Luster.read(dx_path, color_space: ColorSpace::Linear)
-          img = Transforms::Normal.flip_y(img) unless options.normal_convention.gl?
+          Transforms::Normal.flip_y!(img) unless options.normal_convention.gl?
           return Transforms::Resize.call(img, max_size: options.max_size, filter: options.filter, normal_map: true)
         end
 

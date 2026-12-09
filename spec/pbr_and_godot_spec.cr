@@ -488,4 +488,28 @@ describe "PBR detection, Godot 4 emitters, import auditor, and manifest cooking"
       Luster::Godot::ImportAuditor.audit(hdr_path, hdr_info).should be_empty
     end
   end
+
+  it "matches Inspector VRAM accounting in Checker and warns on DDS supercompression in Cook" do
+    SpecFixtures.with_temp_dir do |dir|
+      hdr_path = File.join(dir, "sky.hdr")
+      Luster.write(hdr_path, Luster::Image.solid(4, 4, 2.0_f32, 1.0_f32, 0.5_f32, 1.0_f32, Luster::ColorSpace::HDR))
+
+      insp = Luster::Inspector.inspect_paths([hdr_path])
+      chk = Luster::Checker.run([hdr_path], Luster::Checker::Config.new(vram_format: Luster::VramFormat::RGBA8))
+      chk.total_vram_bytes.should eq(insp.total_vram.rgba8_mipmapped_bytes)
+
+      raw_dir = File.join(dir, "raw")
+      out_dir = File.join(dir, "out")
+      Dir.mkdir_p(raw_dir)
+      Luster.write(File.join(raw_dir, "plate_albedo.png"), Luster::Image.solid(4, 4, 0.5_f32, 0.5_f32, 0.5_f32))
+      set = Luster::PBR::Detector.discover_sets(raw_dir)[0]
+      overrides = Luster::PBR::CookOverrides.new(
+        format: Luster::Format::DDS,
+        supercompression: Luster::Codec::KTX2::Supercompression::Zlib,
+        emit_material: false
+      )
+      res = Luster::PBR::Cooker.cook_set(set, overrides.to_cook_options(out_dir))
+      res.warnings.any?(&.includes?("supercompression")).should be_true
+    end
+  end
 end

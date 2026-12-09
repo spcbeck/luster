@@ -115,7 +115,7 @@ module Luster
         if dst_w == src.width && dst_h == src.height
           result = src.clone
           result.color_space = out_cs
-          return normal_map ? Normal.renormalize(result) : result
+          return normal_map ? Normal.renormalize!(result) : result
         end
 
         hdr = out_cs.hdr?
@@ -135,7 +135,7 @@ module Luster
                     end
 
         result = Image.new(dst_w, dst_h, out_cs, final_pix)
-        normal_map ? Normal.renormalize(result) : result
+        normal_map ? Normal.renormalize!(result) : result
       end
 
       private struct KernelTap

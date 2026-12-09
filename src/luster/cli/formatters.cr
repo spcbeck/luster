@@ -34,6 +34,33 @@ module Luster
         explicit || Format.from_extension?(output_path) || Format::PNG
       end
 
+      def self.resolve_out_dir_and_stem(out_target : String, default_stem : String) : {String, String}
+        if File.extname(out_target).empty?
+          {out_target, default_stem}
+        else
+          {File.dirname(out_target), File.basename(out_target, File.extname(out_target))}
+        end
+      end
+
+      def self.warn_ignored_container_flags(
+        stderr : IO,
+        format : Format,
+        pixel_format : GPUPixelFormat?,
+        supercompression : Codec::KTX2::Supercompression,
+        gen_mips : Bool = false,
+      ) : Nil
+        if !format.gpu_container?
+          if gen_mips
+            stderr.puts "Warning: --mips is ignored for non-container format '#{format.label}' (use .ktx2 or .dds)"
+          end
+          if pixel_format || !supercompression.none?
+            stderr.puts "Warning: --pixel-format/--supercompression are ignored for non-container format '#{format.label}'"
+          end
+        elsif format.dds? && !supercompression.none?
+          stderr.puts "Warning: --supercompression '#{supercompression.label}' is ignored for dds format (only supported for ktx2)"
+        end
+      end
+
       def self.parse_vram_budget(str : String) : Int64
         s = str.strip.downcase
         if s.ends_with?("gb")

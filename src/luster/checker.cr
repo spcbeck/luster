@@ -52,7 +52,7 @@ module Luster
 
       files.each do |path|
         info = Luster.inspect_file(path)
-        vram = VramEstimate.from_dimensions(info.width, info.height, info.has_alpha?, info.face_count)
+        vram = VramEstimate.from_image_info(info)
         total_vram += vram.bytes_for(config.vram_format)
 
         if max_px = config.max_size

@@ -241,4 +241,36 @@ describe "Pure-Crystal KTX2 and DDS GPU containers" do
     b.should be_close(51.0_f32 / 255.0_f32, 1e-3_f32)
     a.should be_close(128.0_f32 / 255.0_f32, 1e-3_f32)
   end
+
+  it "rejects KTX2 zlib streams whose uncompressed payload exceeds expected mip byte length" do
+    img = Luster::Image.solid(2, 2, 1.0_f32, 0.5_f32, 0.25_f32, 1.0_f32, Luster::ColorSpace::Linear)
+    # Build a valid KTX2 + Zlib bytes buffer, then tamper uncompressedByteLength header field
+    valid = Luster.encode_gpu_container(
+      [[img]],
+      format: Luster::Format::KTX2,
+      pixel_format: Luster::GPUPixelFormat::RGBA8Unorm,
+      supercompression: Luster::Codec::KTX2::Supercompression::Zlib
+    )
+
+    tampered_hdr = valid.dup
+    # Level 0 index entry starts at offset 80: byteOffset(8), byteLength(8), uncompressedByteLength(8 at offset 96)
+    IO::ByteFormat::LittleEndian.encode(999999_u64, tampered_hdr[96, 8])
+    expect_raises(Luster::FormatError) do
+      Luster::Codec::KTX2.decode(tampered_hdr)
+    end
+
+    # Replace zlib payload with compressed stream containing more bytes than expected (16 bytes expected for 2x2 RGBA8)
+    bomb_z = IO::Memory.new
+    Compress::Zlib::Writer.open(bomb_z, &.write(Bytes.new(64, 0xAA_u8)))
+    bomb_bytes = bomb_z.to_slice
+    level_offset = IO::ByteFormat::LittleEndian.decode(UInt64, valid[80, 8]).to_i32
+    rebuilt = IO::Memory.new
+    rebuilt.write(valid[0, level_offset])
+    rebuilt.write(bomb_bytes)
+    bomb_ktx = rebuilt.to_slice
+    IO::ByteFormat::LittleEndian.encode(bomb_bytes.size.to_u64, bomb_ktx[88, 8])
+    expect_raises(Luster::FormatError) do
+      Luster::Codec::KTX2.decode(bomb_ktx)
+    end
+  end
 end

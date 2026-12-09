@@ -113,7 +113,7 @@ module Luster
             out_img = Transforms::Sky.cubemap_to_equirect(cmap, width: width, height: height)
             out_img = apply_color_adjustments(out_img, resolved_exposure, tonemap)
             fmt = resolved_format || Format.from_extension?(out_target) || default_format_for(out_img)
-            write_single_sky_output(out_img, out_target, fmt, pixel_format, supercompression, gen_mips, quality)
+            write_single_sky_output(out_img, out_target, fmt, pixel_format, supercompression, gen_mips, quality, stderr)
             stdout.puts "Wrote equirectangular #{out_target} (#{out_img.width}x#{out_img.height}, #{fmt.label})"
             return 0
           end
@@ -139,6 +139,7 @@ module Luster
           in .cubemap?
             out_fmt = resolved_format || Format.from_extension?(out_target)
             if out_fmt && out_fmt.gpu_container?
+              Formatters.warn_ignored_container_flags(stderr, out_fmt, nil, supercompression)
               levels = gen_mips ? Transforms::Mips.generate_cubemap(cmap) : [cmap.faces]
               Luster.write_gpu_container(
                 out_target,
@@ -149,15 +150,9 @@ module Luster
               )
               stdout.puts "Wrote cubemap #{out_target} (#{cmap.face_size}x#{cmap.face_size} x6, #{levels.size} mip(s), #{out_fmt.label})"
             else
-              if gen_mips
-                stderr.puts "Warning: --mips is ignored when writing individual cubemap face files (use .ktx2 or .dds)"
-              end
               fmt = out_fmt || default_format_for(cmap[0])
-              out_dir, stem = if File.extname(out_target).empty?
-                                {out_target, default_stem}
-                              else
-                                {File.dirname(out_target), File.basename(out_target, File.extname(out_target))}
-                              end
+              Formatters.warn_ignored_container_flags(stderr, fmt, pixel_format, supercompression, gen_mips: gen_mips)
+              out_dir, stem = Formatters.resolve_out_dir_and_stem(out_target, default_stem)
               Luster.mkdir_p(out_dir)
               Luster::Cubemap::FACE_NAMES.each_with_index do |face_name, idx|
                 face_path = File.join(out_dir, "#{stem}_#{face_name}#{fmt.extension}")
@@ -166,13 +161,13 @@ module Luster
               stdout.puts "Wrote 6 cubemap faces to #{out_dir}/#{stem}_px..nz#{fmt.extension} (#{cmap.face_size}x#{cmap.face_size})"
             end
           in .cross?, .v_cross?, .strip?
-            if gen_mips
-              stderr.puts "Warning: --mips is ignored for '#{target_mode.label}' layout"
-            end
             layout = target_mode.to_cross_layout
             out_img = Transforms::Sky.cubemap_to_cross(cmap, layout: layout)
             fmt = resolved_format || Format.from_extension?(out_target) || default_format_for(out_img)
-            write_single_sky_output(out_img, out_target, fmt, pixel_format, supercompression, false, quality)
+            if gen_mips
+              stderr.puts "Warning: --mips is ignored for '#{target_mode.label}' layout"
+            end
+            write_single_sky_output(out_img, out_target, fmt, pixel_format, supercompression, false, quality, stderr)
             stdout.puts "Wrote #{target_mode.label} #{out_target} (#{out_img.width}x#{out_img.height}, #{fmt.label})"
           in .equirect?
             # Handled above
@@ -189,27 +184,12 @@ module Luster
 
           raise Error.new("Input '#{path}' not found") unless File.file?(path)
           stem = File.basename(path, File.extname(path))
-          bytes = begin
-            File.read(path).to_slice
-          rescue ex : File::Error
-            raise Error.new("Cannot read '#{path}': #{ex.message}")
-          end
+          bytes = Luster.read_file_bytes(path, action: "read")
           fmt = Format.detect(bytes, path)
 
-          if fmt.ktx2?
-            container = Codec::KTX2.decode(bytes, cs_override)
-            if container.face_count == 6
-              return {Luster::Cubemap.new(container.mip_levels[0]), stem}
-            end
-            return {container.mip_levels[0][0], stem}
-          end
-
-          if fmt.dds?
-            container = Codec::DDS.decode(bytes, cs_override)
-            if container.face_count == 6
-              return {Luster::Cubemap.new(container.mip_levels[0]), stem}
-            end
-            return {container.mip_levels[0][0], stem}
+          if fmt.gpu_container?
+            container = Luster.decode_container(bytes, cs_override, fmt, path)
+            return {container.cubemap? ? container.cubemap : container.base_image, stem}
           end
 
           img = Codec.decode(bytes, cs_override, fmt, path)
@@ -246,11 +226,13 @@ module Luster
 
         private def self.apply_color_adjustments(img : Image, exposure : Float32?, tonemap : Transforms::Sky::ToneMap) : Image
           current = img
+          cloned = false
           if stops = exposure
             current = Transforms::Sky.adjust_exposure(current, stops)
+            cloned = true
           end
           if !tonemap.none?
-            current = Transforms::Sky.tonemap(current, tonemap)
+            current = cloned ? Transforms::Sky.tonemap!(current, tonemap) : Transforms::Sky.tonemap(current, tonemap)
           end
           current
         end
@@ -267,7 +249,9 @@ module Luster
           supercompression : Codec::KTX2::Supercompression,
           gen_mips : Bool,
           quality : Int32,
+          stderr : IO,
         ) : Nil
+          Formatters.warn_ignored_container_flags(stderr, fmt, pixel_format, supercompression, gen_mips: gen_mips)
           if fmt.gpu_container?
             levels = gen_mips ? Transforms::Mips.generate(img).map { |lvl| [lvl] } : [[img]]
             Luster.write_gpu_container(

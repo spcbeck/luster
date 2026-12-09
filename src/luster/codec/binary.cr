@@ -79,35 +79,69 @@ module Luster
       end
 
       def self.float_to_u8(val : Float32) : UInt8
-        (val.clamp(0.0_f32, 1.0_f32) * 255.0_f32).round.clamp(0.0_f32, 255.0_f32).to_u8
+        return 0_u8 unless val > 0.0_f32
+        return 255_u8 if val >= 1.0_f32
+        (val * 255.0_f32 + 0.5_f32).to_i32.clamp(0, 255).to_u8
       end
 
       def self.float_to_u16(val : Float32) : UInt16
-        (val.clamp(0.0_f32, 1.0_f32) * 65535.0_f32).round.clamp(0.0_f32, 65535.0_f32).to_u16
+        return 0_u16 unless val > 0.0_f32
+        return 65535_u16 if val >= 1.0_f32
+        (val * 65535.0_f32 + 0.5_f32).to_i32.clamp(0, 65535).to_u16
       end
 
       def self.encode_rgba8(image : Image, out_buf : Bytes, srgb : Bool) : Nil
         total = image.width * image.height
         pix = image.pixels
         i = 0
-        while i < total
-          idx = i * 4
-          r = pix[idx].clamp(0.0_f32, 1.0_f32)
-          g = pix[idx + 1].clamp(0.0_f32, 1.0_f32)
-          b = pix[idx + 2].clamp(0.0_f32, 1.0_f32)
-          a = pix[idx + 3].clamp(0.0_f32, 1.0_f32)
 
-          if srgb
-            r = ColorSpace.linear_to_srgb(r)
-            g = ColorSpace.linear_to_srgb(g)
-            b = ColorSpace.linear_to_srgb(b)
+        if srgb
+          while i < total
+            idx = i * 4
+            out_buf[idx] = ColorSpace.linear_to_srgb_u8(pix[idx])
+            out_buf[idx + 1] = ColorSpace.linear_to_srgb_u8(pix[idx + 1])
+            out_buf[idx + 2] = ColorSpace.linear_to_srgb_u8(pix[idx + 2])
+            out_buf[idx + 3] = float_to_u8(pix[idx + 3])
+            i += 1
           end
+        else
+          while i < total
+            idx = i * 4
+            out_buf[idx] = float_to_u8(pix[idx])
+            out_buf[idx + 1] = float_to_u8(pix[idx + 1])
+            out_buf[idx + 2] = float_to_u8(pix[idx + 2])
+            out_buf[idx + 3] = float_to_u8(pix[idx + 3])
+            i += 1
+          end
+        end
+      end
 
-          out_buf[idx] = float_to_u8(r)
-          out_buf[idx + 1] = float_to_u8(g)
-          out_buf[idx + 2] = float_to_u8(b)
-          out_buf[idx + 3] = float_to_u8(a)
-          i += 1
+      def self.encode_bgr_or_bgra8(image : Image, out_buf : Bytes, srgb : Bool, has_alpha : Bool) : Nil
+        total = image.width * image.height
+        pix = image.pixels
+        bpp = has_alpha ? 4 : 3
+        i = 0
+
+        if srgb
+          while i < total
+            src = i * 4
+            dst = i * bpp
+            out_buf[dst] = ColorSpace.linear_to_srgb_u8(pix[src + 2])
+            out_buf[dst + 1] = ColorSpace.linear_to_srgb_u8(pix[src + 1])
+            out_buf[dst + 2] = ColorSpace.linear_to_srgb_u8(pix[src])
+            out_buf[dst + 3] = float_to_u8(pix[src + 3]) if has_alpha
+            i += 1
+          end
+        else
+          while i < total
+            src = i * 4
+            dst = i * bpp
+            out_buf[dst] = float_to_u8(pix[src + 2])
+            out_buf[dst + 1] = float_to_u8(pix[src + 1])
+            out_buf[dst + 2] = float_to_u8(pix[src])
+            out_buf[dst + 3] = float_to_u8(pix[src + 3]) if has_alpha
+            i += 1
+          end
         end
       end
 

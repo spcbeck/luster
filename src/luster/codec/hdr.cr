@@ -99,6 +99,9 @@ module Luster
         pixels = Slice(Float32).new(total_floats, 0.0_f32)
         scanline = Bytes.new(scanline_bytes)
         inv_exposure = (info.exposure > 0.0 && info.exposure != 1.0) ? (1.0 / info.exposure) : 1.0
+        exp_scale = Slice(Float64).new(256) do |exp_idx|
+          exp_idx == 0 ? 0.0 : Math.ldexp(1.0, exp_idx - 136) * inv_exposure
+        end
 
         h.times do |src_y|
           pos = read_scanline(bytes, pos, w, scanline)
@@ -120,7 +123,7 @@ module Luster
               pixels[d_idx + 2] = 0.0_f32
               pixels[d_idx + 3] = 1.0_f32
             else
-              scale = Math.ldexp(1.0, e_b.to_i32 - 136) * inv_exposure
+              scale = exp_scale.unsafe_fetch(e_b.to_i32)
               r = ((r_b.to_f64 + 0.5) * scale).to_f32
               g = ((g_b.to_f64 + 0.5) * scale).to_f32
               b = ((b_b.to_f64 + 0.5) * scale).to_f32

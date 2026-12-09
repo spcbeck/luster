@@ -16,29 +16,32 @@ module Luster
         end
       end
 
-      # Flips the green channel (`g = 1.0 - g`) to convert between DirectX (`Y-`)
-      # and OpenGL (`Y+`) normal map conventions.
-      def self.flip_y(image : Image) : Image
-        out = image.clone
-        out.color_space = ColorSpace::Linear
-        pix = out.pixels
-        total = out.width * out.height
+      # Flips the green channel (`g = 1.0 - g`) in-place and forces Linear color space.
+      def self.flip_y!(image : Image) : Image
+        image.color_space = ColorSpace::Linear
+        pix = image.pixels
+        total = image.width * image.height
         i = 0
         while i < total
           idx = i * 4
           pix[idx + 1] = 1.0_f32 - pix[idx + 1]
           i += 1
         end
-        out
+        image
+      end
+
+      # Flips the green channel (`g = 1.0 - g`) to convert between DirectX (`Y-`)
+      # and OpenGL (`Y+`) normal map conventions.
+      def self.flip_y(image : Image) : Image
+        flip_y!(image.clone)
       end
 
       # Unpacks normal vectors from `[0, 1]` to `[-1, 1]`, normalizes to unit length,
-      # and repacks back to `[0, 1]`.
-      def self.renormalize(image : Image) : Image
-        out = image.clone
-        out.color_space = ColorSpace::Linear
-        pix = out.pixels
-        total = out.width * out.height
+      # and repacks back to `[0, 1]` in-place, forcing Linear color space.
+      def self.renormalize!(image : Image) : Image
+        image.color_space = ColorSpace::Linear
+        pix = image.pixels
+        total = image.width * image.height
         i = 0
         while i < total
           idx = i * 4
@@ -48,7 +51,13 @@ module Luster
           pix[idx + 2] = nz * 0.5_f32 + 0.5_f32
           i += 1
         end
-        out
+        image
+      end
+
+      # Unpacks normal vectors from `[0, 1]` to `[-1, 1]`, normalizes to unit length,
+      # and repacks back to `[0, 1]`.
+      def self.renormalize(image : Image) : Image
+        renormalize!(image.clone)
       end
 
       # Generates an OpenGL (`Y+`) tangent-space normal map from a grayscale heightmap.
@@ -70,42 +79,36 @@ module Luster
 
         out = Image.new(w, h, ColorSpace::Linear)
         dst = out.pixels
+        scharr = filter.scharr?
 
         h.times do |y|
-          w.times do |x|
-            tl = sample_height(heights, w, h, x - 1, y - 1, wrap)
-            tm = sample_height(heights, w, h, x, y - 1, wrap)
-            tr = sample_height(heights, w, h, x + 1, y - 1, wrap)
-            ml = sample_height(heights, w, h, x - 1, y, wrap)
-            mr = sample_height(heights, w, h, x + 1, y, wrap)
-            bl = sample_height(heights, w, h, x - 1, y + 1, wrap)
-            bm = sample_height(heights, w, h, x, y + 1, wrap)
-            br = sample_height(heights, w, h, x + 1, y + 1, wrap)
+          interior_y = y > 0 && y < h - 1
+          if interior_y && w >= 3
+            row_prev = (y - 1) * w
+            row_curr = y * w
+            row_next = (y + 1) * w
 
-            dx, dy = case filter
-                     in HeightFilter::Sobel
-                       {
-                         ((tr + 2.0_f32 * mr + br) - (tl + 2.0_f32 * ml + bl)) / 8.0_f32,
-                         ((bl + 2.0_f32 * bm + br) - (tl + 2.0_f32 * tm + tr)) / 8.0_f32,
-                       }
-                     in HeightFilter::Scharr
-                       {
-                         ((3.0_f32 * tr + 10.0_f32 * mr + 3.0_f32 * br) - (3.0_f32 * tl + 10.0_f32 * ml + 3.0_f32 * bl)) / 32.0_f32,
-                         ((3.0_f32 * bl + 10.0_f32 * bm + 3.0_f32 * br) - (3.0_f32 * tl + 10.0_f32 * tm + 3.0_f32 * tr)) / 32.0_f32,
-                       }
-                     end
+            write_sampled_height_normal(dst, heights, w, h, 0, y, strength, wrap, scharr)
 
-            # Image Y points down, while OpenGL normal Y points up.
-            nx = -dx * strength
-            ny = dy * strength
-            nz = 1.0_f32
-            inv = 1.0_f32 / Math.sqrt(nx * nx + ny * ny + nz * nz)
+            x = 1
+            while x < w - 1
+              tl = heights.unsafe_fetch(row_prev + x - 1)
+              tm = heights.unsafe_fetch(row_prev + x)
+              tr = heights.unsafe_fetch(row_prev + x + 1)
+              ml = heights.unsafe_fetch(row_curr + x - 1)
+              mr = heights.unsafe_fetch(row_curr + x + 1)
+              bl = heights.unsafe_fetch(row_next + x - 1)
+              bm = heights.unsafe_fetch(row_next + x)
+              br = heights.unsafe_fetch(row_next + x + 1)
+              write_height_normal(dst, row_curr + x, tl, tm, tr, ml, mr, bl, bm, br, strength, scharr)
+              x += 1
+            end
 
-            idx = (y * w + x) * 4
-            dst[idx] = nx * inv * 0.5_f32 + 0.5_f32
-            dst[idx + 1] = ny * inv * 0.5_f32 + 0.5_f32
-            dst[idx + 2] = nz * inv * 0.5_f32 + 0.5_f32
-            dst[idx + 3] = 1.0_f32
+            write_sampled_height_normal(dst, heights, w, h, w - 1, y, strength, wrap, scharr)
+          else
+            w.times do |x|
+              write_sampled_height_normal(dst, heights, w, h, x, y, strength, wrap, scharr)
+            end
           end
         end
 
@@ -191,6 +194,67 @@ module Luster
           inv = 1.0_f32 / len
           {nx * inv, ny * inv, nz * inv}
         end
+      end
+
+      private def self.write_sampled_height_normal(
+        dst : Slice(Float32),
+        heights : Slice(Float32),
+        w : Int32,
+        h : Int32,
+        x : Int32,
+        y : Int32,
+        strength : Float32,
+        wrap : Bool,
+        scharr : Bool,
+      ) : Nil
+        tl = sample_height(heights, w, h, x - 1, y - 1, wrap)
+        tm = sample_height(heights, w, h, x, y - 1, wrap)
+        tr = sample_height(heights, w, h, x + 1, y - 1, wrap)
+        ml = sample_height(heights, w, h, x - 1, y, wrap)
+        mr = sample_height(heights, w, h, x + 1, y, wrap)
+        bl = sample_height(heights, w, h, x - 1, y + 1, wrap)
+        bm = sample_height(heights, w, h, x, y + 1, wrap)
+        br = sample_height(heights, w, h, x + 1, y + 1, wrap)
+        write_height_normal(dst, y * w + x, tl, tm, tr, ml, mr, bl, bm, br, strength, scharr)
+      end
+
+      private def self.write_height_normal(
+        dst : Slice(Float32),
+        pixel_index : Int32,
+        tl : Float32,
+        tm : Float32,
+        tr : Float32,
+        ml : Float32,
+        mr : Float32,
+        bl : Float32,
+        bm : Float32,
+        br : Float32,
+        strength : Float32,
+        scharr : Bool,
+      ) : Nil
+        dx, dy = if scharr
+                   {
+                     ((3.0_f32 * tr + 10.0_f32 * mr + 3.0_f32 * br) - (3.0_f32 * tl + 10.0_f32 * ml + 3.0_f32 * bl)) / 32.0_f32,
+                     ((3.0_f32 * bl + 10.0_f32 * bm + 3.0_f32 * br) - (3.0_f32 * tl + 10.0_f32 * tm + 3.0_f32 * tr)) / 32.0_f32,
+                   }
+                 else
+                   {
+                     ((tr + 2.0_f32 * mr + br) - (tl + 2.0_f32 * ml + bl)) / 8.0_f32,
+                     ((bl + 2.0_f32 * bm + br) - (tl + 2.0_f32 * tm + tr)) / 8.0_f32,
+                   }
+                 end
+
+        # Image Y points down, while OpenGL normal Y points up.
+        nx = -dx * strength
+        ny = dy * strength
+        nz = 1.0_f32
+        inv = 1.0_f32 / Math.sqrt(nx * nx + ny * ny + nz * nz)
+
+        idx = pixel_index * 4
+        dst[idx] = nx * inv * 0.5_f32 + 0.5_f32
+        dst[idx + 1] = ny * inv * 0.5_f32 + 0.5_f32
+        dst[idx + 2] = nz * inv * 0.5_f32 + 0.5_f32
+        dst[idx + 3] = 1.0_f32
       end
 
       private def self.sample_height(heights : Slice(Float32), w : Int32, h : Int32, x : Int32, y : Int32, wrap : Bool) : Float32

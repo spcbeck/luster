@@ -56,6 +56,19 @@ module Luster
     )
     end
 
+    def self.from_image_info(info : ImageInfo) : VramEstimate
+      eff_mips = info.format.gpu_container? ? info.mip_levels : nil
+      eff_depth = (info.format.hdr? || info.gpu_format.try(&.ends_with?("FLOAT"))) ? info.bit_depth : 8
+      from_dimensions(
+        info.width,
+        info.height,
+        info.has_alpha?,
+        info.face_count,
+        mip_levels: eff_mips,
+        bit_depth: eff_depth
+      )
+    end
+
     def self.from_dimensions(
       width : Int32,
       height : Int32,
@@ -196,16 +209,7 @@ module Luster
 
       file_paths.each do |path|
         info = Luster.inspect_file(path)
-        eff_mips = info.format.gpu_container? ? info.mip_levels : nil
-        eff_depth = (info.format.hdr? || info.gpu_format.try(&.ends_with?("FLOAT"))) ? info.bit_depth : 8
-        vram = VramEstimate.from_dimensions(
-          info.width,
-          info.height,
-          info.has_alpha?,
-          info.face_count,
-          mip_levels: eff_mips,
-          bit_depth: eff_depth
-        )
+        vram = VramEstimate.from_image_info(info)
         entries << Entry.new(info, vram)
         total_disk += info.file_size
         total_vram = total_vram + vram

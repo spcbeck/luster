@@ -123,11 +123,15 @@ module Luster
           end
         end
       in RGBA32F
-        total.times do |i|
-          src = i * 4
-          dst = i * 16
-          4.times do |ch|
-            IO::ByteFormat::LittleEndian.encode(pix[src + ch], raw[dst + ch * 4, 4])
+        if IO::ByteFormat::SystemEndian == IO::ByteFormat::LittleEndian
+          raw.copy_from(pix.to_unsafe_bytes)
+        else
+          total.times do |i|
+            src = i * 4
+            dst = i * 16
+            4.times do |ch|
+              IO::ByteFormat::LittleEndian.encode(pix[src + ch], raw[dst + ch * 4, 4])
+            end
           end
         end
       end
@@ -159,12 +163,16 @@ module Luster
       in RGBA32F
         total_floats = Codec::Binary.checked_byte_size(width, height, 4)
         pixels = Slice(Float32).new(total_floats, 0.0_f32)
-        total = width * height
-        total.times do |i|
-          src = i * 16
-          dst = i * 4
-          4.times do |ch|
-            pixels[dst + ch] = IO::ByteFormat::LittleEndian.decode(Float32, raw[src + ch * 4, 4])
+        if IO::ByteFormat::SystemEndian == IO::ByteFormat::LittleEndian
+          pixels.to_unsafe_bytes.copy_from(raw[0, expected])
+        else
+          total = width * height
+          total.times do |i|
+            src = i * 16
+            dst = i * 4
+            4.times do |ch|
+              pixels[dst + ch] = IO::ByteFormat::LittleEndian.decode(Float32, raw[src + ch * 4, 4])
+            end
           end
         end
         Image.new(width, height, cs, pixels)

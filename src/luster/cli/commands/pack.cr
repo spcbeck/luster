@@ -29,6 +29,7 @@ module Luster
           bit_depth = 8
           strict = false
           show_help = false
+          positionals = [] of String
 
           parser = OptionParser.new do |opt_parser|
             opt_parser.banner = "Usage: luster pack -o <out> [options]"
@@ -60,12 +61,21 @@ module Luster
             opt_parser.on("--bit-depth BITS", "PNG bit depth: 8 (default) or 16") { |v| bit_depth = v.to_i32 }
             opt_parser.on("--strict", "Error on mismatched input dimensions instead of resampling") { strict = true }
             opt_parser.on("-h", "--help", "Show help") { show_help = true }
+            opt_parser.unknown_args do |remaining|
+              positionals.concat(remaining)
+            end
           end
 
           parser.parse(args)
           if show_help
             stdout.puts parser
             return 0
+          end
+
+          unless positionals.empty?
+            stderr.puts "Error: unexpected positional argument(s): #{positionals.join(", ")}"
+            stderr.puts parser
+            return 1
           end
 
           out_file = output_path

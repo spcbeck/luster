@@ -34,7 +34,7 @@ module Luster
 
         if normal_map
           level0.color_space = ColorSpace::Linear
-          level0 = Normal.renormalize(level0)
+          Normal.renormalize!(level0)
         end
 
         total_possible = level_count(level0.width, level0.height)
@@ -88,15 +88,9 @@ module Luster
 
         levels.each do |lvl|
           src = lvl.pixels
+          row_len = lvl.width * 4
           lvl.height.times do |y|
-            lvl.width.times do |x|
-              s_idx = (y * lvl.width + x) * 4
-              d_idx = (y * total_w + (x_offset + x)) * 4
-              dst[d_idx] = src[s_idx]
-              dst[d_idx + 1] = src[s_idx + 1]
-              dst[d_idx + 2] = src[s_idx + 2]
-              dst[d_idx + 3] = src[s_idx + 3]
-            end
+            src[y * row_len, row_len].copy_to(dst[(y * total_w + x_offset) * 4, row_len])
           end
           x_offset += lvl.width
         end

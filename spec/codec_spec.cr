@@ -234,4 +234,73 @@ describe Luster::Codec do
       Luster.inspect(bad_chunk, filename: "bad.webp")
     end
   end
+
+  it "decodes CrImage::RGBA, CrImage::RGBA64, and CrImage::Paletted fast paths accurately" do
+    # Opaque CrImage::RGBA (returned by 24-bit RGB PNG & color JPEG decoders)
+    rgba = CrImage.rgba(2, 2)
+    rgba[0, 0] = CrImage::Color::RGBA.new(255_u8, 128_u8, 0_u8, 255_u8)
+    rgba[1, 0] = CrImage::Color::RGBA.new(0_u8, 0_u8, 0_u8, 0_u8)
+    # 50% premultiplied red: r=128, a=128 => straight red ~1.0
+    rgba[0, 1] = CrImage::Color::RGBA.new(128_u8, 0_u8, 0_u8, 128_u8)
+    decoded_rgba = Luster::Codec::CrImageAdapter.from_crimage(rgba, Luster::ColorSpace::Linear)
+    decoded_rgba.pixel(0, 0)[0].should be_close(1.0_f32, 1e-3_f32)
+    decoded_rgba.pixel(0, 0)[1].should be_close(128.0_f32 / 255.0_f32, 1e-3_f32)
+    decoded_rgba.pixel(1, 0).should eq({0.0_f32, 0.0_f32, 0.0_f32, 0.0_f32})
+    decoded_rgba.pixel(0, 1)[0].should be_close(1.0_f32, 1e-3_f32)
+    decoded_rgba.pixel(0, 1)[3].should be_close(128.0_f32 / 255.0_f32, 1e-3_f32)
+
+    # 48-bit / 64-bit CrImage::RGBA64
+    rgba64 = CrImage::RGBA64.new(CrImage.rect(0, 0, 2, 1))
+    rgba64.set_rgba64(0, 0, CrImage::Color::RGBA64.new(65535_u16, 32768_u16, 0_u16, 65535_u16))
+    rgba64.set_rgba64(1, 0, CrImage::Color::RGBA64.new(0_u16, 0_u16, 0_u16, 0_u16))
+    decoded_rgba64 = Luster::Codec::CrImageAdapter.from_crimage(rgba64, Luster::ColorSpace::Linear)
+    decoded_rgba64.pixel(0, 0)[1].should be_close(32768.0_f32 / 65535.0_f32, 1e-4_f32)
+    decoded_rgba64.pixel(1, 0)[3].should eq(0.0_f32)
+
+    # CrImage::Paletted (indexed PNG)
+    pal = CrImage::Color::Palette.new([
+      CrImage::Color::NRGBA.new(255_u8, 0_u8, 0_u8, 255_u8).as(CrImage::Color::Color),
+      CrImage::Color::NRGBA.new(0_u8, 255_u8, 0_u8, 128_u8).as(CrImage::Color::Color),
+    ])
+    pal_img = CrImage::Paletted.new(CrImage.rect(0, 0, 2, 1), pal)
+    pal_img.set_color_index(0, 0, 0_u8)
+    pal_img.set_color_index(1, 0, 1_u8)
+    decoded_pal = Luster::Codec::CrImageAdapter.from_crimage(pal_img, Luster::ColorSpace::Linear)
+    decoded_pal.pixel(0, 0).should eq({1.0_f32, 0.0_f32, 0.0_f32, 1.0_f32})
+    decoded_pal.pixel(1, 0)[1].should be_close(1.0_f32, 1e-4_f32)
+    decoded_pal.pixel(1, 0)[3].should be_close(128.0_f32 / 255.0_f32, 1e-3_f32)
+  end
+
+  it "validates JPEG SOF dimensions, TGA max dimensions, and header-prefix inspect_file accuracy" do
+    # Zero-height JPEG SOF0 raises FormatError instead of returning invalid metadata
+    bad_jpg = Bytes[0xFF, 0xD8, 0xFF, 0xC0, 0x00, 0x0B, 0x08, 0x00, 0x00, 0x00, 0x10, 0x03, 0x01, 0x11, 0x00]
+    expect_raises(Luster::FormatError) do
+      Luster.inspect(bad_jpg, filename: "bad.jpg")
+    end
+
+    # TGA > 65535 raises ValidationError instead of OverflowError
+    wide_img = Luster::Image.new(65536, 1, Luster::ColorSpace::Linear)
+    expect_raises(Luster::ValidationError) do
+      Luster.encode(wide_img, format: Luster::Format::TGA)
+    end
+
+    # inspect_file falls back to full read when JPEG SOF sits past 64 KB EXIF padding
+    SpecFixtures.with_temp_dir do |dir|
+      jpg_path = File.join(dir, "padded_exif.jpg")
+      real_jpg = Luster.encode(Luster::Image.solid(16, 8, 0.4_f32, 0.5_f32, 0.6_f32), format: Luster::Format::JPEG)
+      app1_len = 65500
+      padded = IO::Memory.new
+      padded.write(Bytes[0xFF, 0xD8, 0xFF, 0xE1])
+      IO::ByteFormat::BigEndian.encode((app1_len + 2).to_u16, padded)
+      padded.write(Bytes.new(app1_len, 0_u8))
+      padded.write(real_jpg[2..])
+      File.write(jpg_path, padded.to_slice)
+
+      info = Luster.inspect_file(jpg_path)
+      info.format.should eq(Luster::Format::JPEG)
+      info.width.should eq(16)
+      info.height.should eq(8)
+      info.file_size.should eq(padded.size.to_i64)
+    end
+  end
 end

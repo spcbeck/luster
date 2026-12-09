@@ -221,17 +221,22 @@ module Luster
             raise FormatError.new("KTX2 mip level #{lvl} uncompressed length exceeds Int32::MAX")
           end
 
-          raw_slice = bytes[offset.to_i32, length.to_i32]
-          level_bytes = if supercomp.zlib?
-                          decompress_zlib(raw_slice, entry.uncompressed_byte_length.to_i32)
-                        else
-                          raw_slice
-                        end
-
           mw = Math.max(1, info.width >> lvl)
           mh = Math.max(1, info.height >> lvl)
           face_size = Binary.checked_byte_size(mw, mh, bpp)
           expected_total = Binary.checked_byte_size(mw, mh, bpp, info.face_count)
+
+          raw_slice = bytes[offset.to_i32, length.to_i32]
+          level_bytes = if supercomp.zlib?
+                          if entry.uncompressed_byte_length > expected_total.to_u64
+                            raise FormatError.new("KTX2 mip level #{lvl} uncompressed length #{entry.uncompressed_byte_length} exceeds expected #{expected_total} bytes")
+                          end
+                          expected_uncomp = entry.uncompressed_byte_length > 0_u64 ? entry.uncompressed_byte_length.to_i32 : expected_total
+                          decompress_zlib(raw_slice, expected_uncomp)
+                        else
+                          raw_slice
+                        end
+
           raise FormatError.new("KTX2 mip level #{lvl} payload too small (expected #{expected_total} bytes, got #{level_bytes.size})") if level_bytes.size < expected_total
 
           Array(Image).new(info.face_count) do |face|
@@ -467,11 +472,21 @@ module Luster
 
       private def self.decompress_zlib(compressed : Bytes, expected_size : Int32) : Bytes
         io = IO::Memory.new(compressed)
-        result = Compress::Zlib::Reader.open(io) do |reader|
-          reader.getb_to_end
-        end
-        if expected_size > 0 && result.size < expected_size
-          raise FormatError.new("KTX2 zlib decompression yielded #{result.size} bytes (expected #{expected_size})")
+        result = Bytes.new(expected_size)
+        filled = 0
+        Compress::Zlib::Reader.open(io) do |reader|
+          while filled < expected_size
+            read_len = reader.read(result[filled..])
+            break if read_len == 0
+            filled += read_len
+          end
+          if filled < expected_size
+            raise FormatError.new("KTX2 zlib decompression yielded #{filled} bytes (expected #{expected_size})")
+          end
+          extra = uninitialized UInt8[1]
+          if reader.read(extra.to_slice) > 0
+            raise FormatError.new("KTX2 zlib decompression exceeded expected #{expected_size} bytes")
+          end
         end
         result
       rescue ex : Luster::Error
@@ -506,12 +521,7 @@ module Luster
         end
       end
 
-      private def self.align_up(value : Int32, align : Int32) : Int32
-        rem = value % align
-        rem == 0 ? value : value + (align - rem)
-      end
-
-      private def self.align_up(value : Int64, align : Int32) : Int64
+      private def self.align_up(value : T, align : Int32) : T forall T
         rem = value % align
         rem == 0 ? value : value + (align - rem)
       end

@@ -284,6 +284,27 @@ describe "luster CLI integration" do
       code = Luster::CLI.run(["sky", faces_dir, "--to", "equirect", "--width", "16", "--height", "8", "-o", equi_back], stdout, stderr)
       code.should eq(0)
       Luster.inspect_file(equi_back).width.should eq(16)
+
+      # Pack rejects stray positional arguments
+      stdout.clear
+      stderr.clear
+      bad_pack = Luster::CLI.run(["pack", src_path, "-o", File.join(dir, "bad_pack.png")], stdout, stderr)
+      bad_pack.should eq(1)
+      stderr.to_s.should contain("unexpected positional argument")
+
+      # Mips warns when --supercompression zlib is paired with DDS
+      stdout.clear
+      stderr.clear
+      dds_mip_code = Luster::CLI.run(["mips", src_path, "--supercompression", "zlib", "-o", File.join(dir, "out.dds")], stdout, stderr)
+      dds_mip_code.should eq(0)
+      stderr.to_s.should contain("ignored for dds")
+
+      # Sky warns on ignored container flags for equirect PNG output
+      stdout.clear
+      stderr.clear
+      sky_warn_code = Luster::CLI.run(["sky", faces_dir, "--to", "equirect", "--mips", "--pixel-format", "rgba16f", "-o", File.join(dir, "warn_equi.png")], stdout, stderr)
+      sky_warn_code.should eq(0)
+      stderr.to_s.should contain("Warning:")
     end
   end
 end

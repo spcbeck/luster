@@ -48,10 +48,8 @@ module Luster
 
   # Reads and decodes a KTX2/DDS container file from disk.
   def self.read_container(path : String, color_space : ColorSpace? = nil) : TextureContainer
-    bytes = File.read(path).to_slice
+    bytes = read_file_bytes(path, action: "read")
     Codec.decode_container(bytes, color_space, nil, path)
-  rescue ex : File::Error
-    raise Error.new("Cannot read '#{path}': #{ex.message}")
   end
 
   # Encodes a `Luster::Image` into raw image `Bytes`.
@@ -66,10 +64,8 @@ module Luster
 
   # Reads and decodes an image file from disk.
   def self.read(path : String, color_space : ColorSpace? = nil) : Image
-    bytes = File.read(path).to_slice
+    bytes = read_file_bytes(path, action: "read")
     Codec.decode(bytes, color_space, nil, path)
-  rescue ex : File::Error
-    raise Error.new("Cannot read '#{path}': #{ex.message}")
   end
 
   # Encodes and writes an image to disk, creating parent directories if needed.
@@ -187,16 +183,54 @@ module Luster
   end
 
   # Inspects image metadata from raw bytes without decoding pixel buffers.
-  def self.inspect(bytes : Bytes, filename : String? = nil, format : Format? = nil) : ImageInfo
-    Codec.inspect(bytes, filename, format)
+  def self.inspect(bytes : Bytes, filename : String? = nil, format : Format? = nil, file_size : Int64? = nil) : ImageInfo
+    Codec.inspect(bytes, filename, format, file_size)
   end
 
   # Inspects image metadata from a file on disk without decoding pixel buffers.
   def self.inspect_file(path : String) : ImageInfo
-    bytes = File.read(path).to_slice
-    Codec.inspect(bytes, path)
+    File.open(path, "rb") do |file|
+      file_size = file.size
+      prefix_len = Math.min(file_size, 65536_i64).to_i32
+      prefix = prefix_len > 0 ? read_exact_bytes(file, prefix_len) : Bytes.empty
+      begin
+        Codec.inspect(prefix, path, file_size: file_size)
+      rescue ex : FormatError
+        raise ex if prefix.size.to_i64 >= file_size
+        file.rewind
+        full_bytes = read_file_stream(file, file_size, path)
+        Codec.inspect(full_bytes, path, file_size: file_size)
+      end
+    end
   rescue ex : File::Error
     raise Error.new("Cannot inspect '#{path}': #{ex.message}")
+  end
+
+  # Reads a file directly into a sized `Bytes` buffer without intermediate `String` allocation.
+  def self.read_file_bytes(path : String, action : String = "read") : Bytes
+    File.open(path, "rb") do |file|
+      read_file_stream(file, file.size, path)
+    end
+  rescue ex : File::Error
+    raise Error.new("Cannot #{action} '#{path}': #{ex.message}")
+  end
+
+  private def self.read_file_stream(file : File, file_size : Int64, path : String) : Bytes
+    raise FormatError.new("File '#{path}' exceeds maximum supported buffer size") if file_size > Int32::MAX.to_i64
+    return file.getb_to_end if file_size <= 0_i64
+    read_exact_bytes(file, file_size.to_i32)
+  end
+
+  private def self.read_exact_bytes(io : IO, length : Int32) : Bytes
+    return Bytes.empty if length <= 0
+    buf = Bytes.new(length)
+    filled = 0
+    while filled < length
+      n = io.read(buf[filled..])
+      break if n == 0
+      filled += n
+    end
+    filled == length ? buf : buf[0, filled]
   end
 
   # Concurrency-safe equivalent of `Dir.mkdir_p` for multi-threaded (`-Dexecution_context`) runs.

@@ -43,6 +43,11 @@ describe Luster::ColorSpace do
       Luster::ColorSpace.srgb_u8_to_linear(byte).should eq(expected_srgb)
       srgb_lut[val].should eq(expected_srgb)
       linear_lut[val].should eq(expected_lin)
+      Luster::ColorSpace.linear_to_srgb_u8(expected_srgb).should eq(byte)
     end
+
+    Luster::ColorSpace.linear_to_srgb_u8(-0.5_f32).should eq(0_u8)
+    Luster::ColorSpace.linear_to_srgb_u8(1.5_f32).should eq(255_u8)
+    Luster::ColorSpace.linear_to_srgb_u8(Float32::NAN).should eq(0_u8)
   end
 end

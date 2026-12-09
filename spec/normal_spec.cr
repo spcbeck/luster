@@ -80,4 +80,19 @@ describe Luster::Transforms::Normal do
       (blended2.pixel(1, 1)[ch] - base.pixel(1, 1)[ch]).abs.should be < 1e-5_f32
     end
   end
+
+  it "supports in-place flip_y! and renormalize! mutations" do
+    nrm = SpecFixtures.normal_field(2, 2, 2.0_f32, 2.0_f32, 1.0_f32, normalize: false)
+    ret = Luster::Transforms::Normal.renormalize!(nrm)
+    ret.should be(nrm)
+    r, g, b, _ = nrm.pixel(0, 0)
+    nx = r * 2.0_f32 - 1.0_f32
+    ny = g * 2.0_f32 - 1.0_f32
+    nz = b * 2.0_f32 - 1.0_f32
+    Math.sqrt(nx * nx + ny * ny + nz * nz).should be_close(1.0_f32, 1e-5_f32)
+
+    orig_g = g
+    Luster::Transforms::Normal.flip_y!(nrm)
+    nrm.pixel(0, 0)[1].should be_close(1.0_f32 - orig_g, 1e-6_f32)
+  end
 end

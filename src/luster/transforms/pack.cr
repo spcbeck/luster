@@ -105,17 +105,90 @@ module Luster
         pix = out.pixels
         total = target_w * target_h
 
-        i = 0
-        while i < total
-          idx = i * 4
-          pix[idx] = rc.sample(i)
-          pix[idx + 1] = gc.sample(i)
-          pix[idx + 2] = bc.sample(i)
-          pix[idx + 3] = ac.sample(i)
-          i += 1
-        end
+        fill_channel(pix, 0, rc, total)
+        fill_channel(pix, 1, gc, total)
+        fill_channel(pix, 2, bc, total)
+        fill_channel(pix, 3, ac, total)
 
         out
+      end
+
+      private def self.fill_channel(pix : Slice(Float32), ch_offset : Int32, source : ChannelSource, total : Int32) : Nil
+        if c = source.constant
+          i = 0
+          while i < total
+            pix[i * 4 + ch_offset] = c
+            i += 1
+          end
+          return
+        end
+
+        src_img = source.image
+        return unless src_img
+        src_pix = src_img.pixels
+        invert = source.invert?
+
+        if source.selector.luma?
+          fill_luma_channel(pix, ch_offset, src_pix, total, invert)
+        else
+          src_off = case source.selector
+                    in ChannelSelector::R    then 0
+                    in ChannelSelector::G    then 1
+                    in ChannelSelector::B    then 2
+                    in ChannelSelector::A    then 3
+                    in ChannelSelector::Luma then 0
+                    end
+          fill_single_channel(pix, ch_offset, src_pix, src_off, total, invert)
+        end
+      end
+
+      private def self.fill_single_channel(
+        dst_pix : Slice(Float32),
+        dst_off : Int32,
+        src_pix : Slice(Float32),
+        src_off : Int32,
+        total : Int32,
+        invert : Bool,
+      ) : Nil
+        i = 0
+        if invert
+          while i < total
+            base = i * 4
+            v = src_pix[base + src_off].clamp(0.0_f32, 1.0_f32)
+            dst_pix[base + dst_off] = 1.0_f32 - v
+            i += 1
+          end
+        else
+          while i < total
+            base = i * 4
+            dst_pix[base + dst_off] = src_pix[base + src_off].clamp(0.0_f32, 1.0_f32)
+            i += 1
+          end
+        end
+      end
+
+      private def self.fill_luma_channel(
+        dst_pix : Slice(Float32),
+        dst_off : Int32,
+        src_pix : Slice(Float32),
+        total : Int32,
+        invert : Bool,
+      ) : Nil
+        i = 0
+        if invert
+          while i < total
+            base = i * 4
+            v = ColorSpace.luma(src_pix[base], src_pix[base + 1], src_pix[base + 2]).clamp(0.0_f32, 1.0_f32)
+            dst_pix[base + dst_off] = 1.0_f32 - v
+            i += 1
+          end
+        else
+          while i < total
+            base = i * 4
+            dst_pix[base + dst_off] = ColorSpace.luma(src_pix[base], src_pix[base + 1], src_pix[base + 2]).clamp(0.0_f32, 1.0_f32)
+            i += 1
+          end
+        end
       end
 
       # Packs an ORM texture following glTF 2.0 & Godot 4 `ORMMaterial3D` conventions:

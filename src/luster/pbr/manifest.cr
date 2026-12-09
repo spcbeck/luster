@@ -108,30 +108,16 @@ module Luster
       # Executes all manifest sets (skipping unchanged sets via `.luster-cache.json` unless `force` is true).
       def execute(
         manifest_path : String,
+        overrides : CookOverrides,
         force : Bool = false,
         jobs : Int32 = 4,
-        override_target : Target? = nil,
-        override_res_root : String? = nil,
-        override_max_size : Int32? = nil,
-        override_format : Format? = nil,
-        override_quality : Int32? = nil,
-        override_filter : Transforms::Resize::Filter? = nil,
-        override_normal_convention : NormalConvention? = nil,
-        override_bleed : Bool? = nil,
-        override_bleed_radius : Int32? = nil,
-        override_emit_material : Bool? = nil,
-        override_strict : Bool? = nil,
-        override_mips : Bool? = nil,
-        override_pixel_format : GPUPixelFormat? = nil,
-        override_supercompression : Codec::KTX2::Supercompression? = nil,
-        override_bit_depth : Int32? = nil,
       ) : Array(CookResult)
         base_dir = File.dirname(File.expand_path(manifest_path))
         cache_path = File.join(base_dir, ".luster-cache.json")
         cache = BuildCache.load(cache_path)
 
-        effective_target = override_target || @target.try { |target_str| Target.parse(target_str) }
-        effective_res_root = if rr = (override_res_root || @res_root)
+        effective_target = overrides.target || @target.try { |target_str| Target.parse(target_str) }
+        effective_res_root = if rr = (overrides.res_root || @res_root)
                                File.expand_path(rr, base_dir)
                              end
 
@@ -144,19 +130,7 @@ module Luster
             out_dir: out_dir,
             target: effective_target,
             res_root: effective_res_root,
-            override_max_size: override_max_size,
-            override_format: override_format,
-            override_quality: override_quality,
-            override_filter: override_filter,
-            override_normal_convention: override_normal_convention,
-            override_bleed: override_bleed,
-            override_bleed_radius: override_bleed_radius,
-            override_emit_material: override_emit_material,
-            override_strict: override_strict,
-            override_mips: override_mips,
-            override_pixel_format: override_pixel_format,
-            override_supercompression: override_supercompression,
-            override_bit_depth: override_bit_depth,
+            overrides: overrides,
             force: force,
             jobs: jobs
           )
@@ -190,6 +164,47 @@ module Luster
         results
       end
 
+      # Keyword-argument overload preserving backwards-compatible `Manifest#execute` calls.
+      def execute(
+        manifest_path : String,
+        force : Bool = false,
+        jobs : Int32 = 4,
+        override_target : Target? = nil,
+        override_res_root : String? = nil,
+        override_max_size : Int32? = nil,
+        override_format : Format? = nil,
+        override_quality : Int32? = nil,
+        override_filter : Transforms::Resize::Filter? = nil,
+        override_normal_convention : NormalConvention? = nil,
+        override_bleed : Bool? = nil,
+        override_bleed_radius : Int32? = nil,
+        override_emit_material : Bool? = nil,
+        override_strict : Bool? = nil,
+        override_mips : Bool? = nil,
+        override_pixel_format : GPUPixelFormat? = nil,
+        override_supercompression : Codec::KTX2::Supercompression? = nil,
+        override_bit_depth : Int32? = nil,
+      ) : Array(CookResult)
+        overrides = CookOverrides.new(
+          target: override_target,
+          res_root: override_res_root,
+          max_size: override_max_size,
+          format: override_format,
+          quality: override_quality,
+          filter: override_filter,
+          normal_convention: override_normal_convention,
+          bleed: override_bleed,
+          bleed_radius: override_bleed_radius,
+          emit_material: override_emit_material,
+          strict: override_strict,
+          mips: override_mips,
+          pixel_format: override_pixel_format,
+          supercompression: override_supercompression,
+          bit_depth: override_bit_depth
+        )
+        execute(manifest_path, overrides, force: force, jobs: jobs)
+      end
+
       # Executes ad-hoc folder cooking concurrently across discovered PBR sets.
       def self.cook_directory(dir : String, options : CookOptions, recursive : Bool = false) : Array(CookResult)
         Runner.cook_directory(dir, options, recursive: recursive)
@@ -200,57 +215,45 @@ module Luster
         out_dir : String,
         target : Target?,
         res_root : String?,
-        override_max_size : Int32?,
-        override_format : Format?,
-        override_quality : Int32?,
-        override_filter : Transforms::Resize::Filter?,
-        override_normal_convention : NormalConvention?,
-        override_bleed : Bool?,
-        override_bleed_radius : Int32?,
-        override_emit_material : Bool?,
-        override_strict : Bool?,
-        override_mips : Bool?,
-        override_pixel_format : GPUPixelFormat?,
-        override_supercompression : Codec::KTX2::Supercompression?,
-        override_bit_depth : Int32?,
+        overrides : CookOverrides,
         force : Bool,
         jobs : Int32,
       ) : CookOptions
         d = @defaults
         fmt_str = entry.format || d.try(&.format)
-        fmt = override_format || (fmt_str ? Format.parse(fmt_str) : Format::PNG)
+        fmt = overrides.format || (fmt_str ? Format.parse(fmt_str) : Format::PNG)
 
         filter_str = entry.filter || d.try(&.filter)
-        filter = override_filter || (filter_str ? Transforms::Resize::Filter.parse(filter_str) : Transforms::Resize::Filter::Lanczos)
+        filter = overrides.filter || (filter_str ? Transforms::Resize::Filter.parse(filter_str) : Transforms::Resize::Filter::Lanczos)
 
         norm_str = entry.normal_convention || d.try(&.normal_convention)
-        norm = override_normal_convention || (norm_str ? NormalConvention.parse(norm_str) : NormalConvention::Auto)
+        norm = overrides.normal_convention || (norm_str ? NormalConvention.parse(norm_str) : NormalConvention::Auto)
 
         pf_str = entry.pixel_format || d.try(&.pixel_format)
-        pixel_format = override_pixel_format || (pf_str ? GPUPixelFormat.parse(pf_str) : nil)
+        pixel_format = overrides.pixel_format || (pf_str ? GPUPixelFormat.parse(pf_str) : nil)
 
         sc_str = entry.supercompression || d.try(&.supercompression)
-        supercompression = override_supercompression || (sc_str ? Codec::KTX2::Supercompression.parse(sc_str) : Codec::KTX2::Supercompression::None)
+        supercompression = overrides.supercompression || (sc_str ? Codec::KTX2::Supercompression.parse(sc_str) : Codec::KTX2::Supercompression::None)
 
         CookOptions.new(
           output_dir: out_dir,
           target: target,
           res_root: res_root,
-          max_size: override_max_size || entry.max_size || d.try(&.max_size),
+          max_size: overrides.max_size || entry.max_size || d.try(&.max_size),
           format: fmt,
-          quality: override_quality || entry.quality || d.try(&.quality) || 90,
+          quality: overrides.quality || entry.quality || d.try(&.quality) || 90,
           filter: filter,
           normal_convention: norm,
-          bleed: coalesce_bool(override_bleed, entry.bleed?, d.try(&.bleed?), default: false),
-          bleed_radius: override_bleed_radius || entry.bleed_radius || d.try(&.bleed_radius) || 8,
-          emit_material: coalesce_bool(override_emit_material, entry.emit_material?, d.try(&.emit_material?), default: true),
-          strict: coalesce_bool(override_strict, entry.strict?, d.try(&.strict?), default: false),
+          bleed: coalesce_bool(overrides.bleed, entry.bleed?, d.try(&.bleed?), default: false),
+          bleed_radius: overrides.bleed_radius || entry.bleed_radius || d.try(&.bleed_radius) || 8,
+          emit_material: coalesce_bool(overrides.emit_material, entry.emit_material?, d.try(&.emit_material?), default: true),
+          strict: coalesce_bool(overrides.strict, entry.strict?, d.try(&.strict?), default: false),
           force: force,
           jobs: jobs,
-          mips: coalesce_bool(override_mips, entry.mips?, d.try(&.mips?), default: false),
+          mips: coalesce_bool(overrides.mips, entry.mips?, d.try(&.mips?), default: false),
           pixel_format: pixel_format,
           supercompression: supercompression,
-          bit_depth: override_bit_depth || entry.bit_depth || d.try(&.bit_depth) || 8
+          bit_depth: overrides.bit_depth || entry.bit_depth || d.try(&.bit_depth) || 8
         )
       end
 

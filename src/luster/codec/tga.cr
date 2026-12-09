@@ -180,6 +180,10 @@ module Luster
 
       # Encodes a `Luster::Image` as TGA to `io`.
       def self.encode(image : Image, io : IO, rle : Bool = false) : Nil
+        if image.width > 65535 || image.height > 65535
+          raise ValidationError.new("TGA dimensions #{image.width}x#{image.height} exceed maximum 65535x65535")
+        end
+
         has_alpha = image.has_transparency?
         bpp_bytes = has_alpha ? 4 : 3
         pixel_depth = (bpp_bytes * 8).to_u8
@@ -196,28 +200,7 @@ module Luster
 
         total = image.width * image.height
         raw = Bytes.new(total * bpp_bytes)
-        pix = image.pixels
-        srgb = image.color_space.srgb?
-
-        total.times do |i|
-          src_idx = i * 4
-          dst_idx = i * bpp_bytes
-          r_f = pix[src_idx].clamp(0.0_f32, 1.0_f32)
-          g_f = pix[src_idx + 1].clamp(0.0_f32, 1.0_f32)
-          b_f = pix[src_idx + 2].clamp(0.0_f32, 1.0_f32)
-          a_f = pix[src_idx + 3].clamp(0.0_f32, 1.0_f32)
-
-          if srgb
-            r_f = ColorSpace.linear_to_srgb(r_f)
-            g_f = ColorSpace.linear_to_srgb(g_f)
-            b_f = ColorSpace.linear_to_srgb(b_f)
-          end
-
-          raw[dst_idx] = Binary.float_to_u8(b_f)
-          raw[dst_idx + 1] = Binary.float_to_u8(g_f)
-          raw[dst_idx + 2] = Binary.float_to_u8(r_f)
-          raw[dst_idx + 3] = Binary.float_to_u8(a_f) if has_alpha
-        end
+        Binary.encode_bgr_or_bgra8(image, raw, image.color_space.srgb?, has_alpha)
 
         if rle
           write_rle(io, raw, total, bpp_bytes)

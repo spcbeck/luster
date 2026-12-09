@@ -25,6 +25,9 @@ module Luster
         end
 
         frontier = [] of Int32
+        next_frontier = [] of Int32
+        wave_rgb = Slice(Float32).empty
+
         h.times do |y|
           y_min = y > 0 ? y - 1 : 0
           y_max = y < h - 1 ? y + 1 : h - 1
@@ -38,7 +41,8 @@ module Luster
         radius.times do |wave_idx|
           break if frontier.empty?
 
-          wave_rgb = Slice(Float32).new(frontier.size * 3, 0.0_f32)
+          needed = frontier.size * 3
+          wave_rgb = Slice(Float32).new(needed, 0.0_f32) if wave_rgb.size < needed
 
           # Compute phase: average RGB of already-filled 8-connected neighbors.
           frontier.each_with_index do |idx, k|
@@ -73,12 +77,16 @@ module Luster
               ny += 1
             end
 
+            w_idx = k * 3
             if count > 0
               inv = 1.0_f32 / count.to_f32
-              w_idx = k * 3
               wave_rgb[w_idx] = sum_r * inv
               wave_rgb[w_idx + 1] = sum_g * inv
               wave_rgb[w_idx + 2] = sum_b * inv
+            else
+              wave_rgb[w_idx] = 0.0_f32
+              wave_rgb[w_idx + 1] = 0.0_f32
+              wave_rgb[w_idx + 2] = 0.0_f32
             end
           end
 
@@ -94,7 +102,7 @@ module Luster
 
           # Expand phase: queue unvisited neighbors for the next wave.
           if wave_idx + 1 < radius
-            next_frontier = [] of Int32
+            next_frontier.clear
             frontier.each do |idx|
               x = idx % w
               y = idx // w
@@ -102,7 +110,7 @@ module Luster
               y_max = y < h - 1 ? y + 1 : h - 1
               enqueue_neighbors(x, y, w, y_min, y_max, state, next_frontier)
             end
-            frontier = next_frontier
+            frontier, next_frontier = next_frontier, frontier
           end
         end
 

@@ -177,13 +177,17 @@ module Luster
       decode(bytes, color_space, format, filename)
     end
 
-    def self.encode(image : Image, io : IO, format : Format = Format::PNG, quality : Int32 = 90, bit_depth : Int32 = 8) : Nil
+    def self.validate_bit_depth(format : Format, bit_depth : Int32) : Nil
       unless bit_depth == 8 || bit_depth == 16
         raise ValidationError.new("Unsupported bit depth #{bit_depth} (expected 8 or 16)")
       end
       if bit_depth == 16 && !format.png?
         raise ValidationError.new("16-bit encoding is only supported for PNG format (got #{format.label})")
       end
+    end
+
+    def self.encode(image : Image, io : IO, format : Format = Format::PNG, quality : Int32 = 90, bit_depth : Int32 = 8) : Nil
+      validate_bit_depth(format, bit_depth)
 
       case format
       in Format::TGA
@@ -249,17 +253,17 @@ module Luster
       io.to_slice
     end
 
-    def self.inspect(bytes : Bytes, filename : String? = nil, format : Format? = nil) : ImageInfo
+    def self.inspect(bytes : Bytes, filename : String? = nil, format : Format? = nil, file_size : Int64? = nil) : ImageInfo
       fmt = format || Format.detect(bytes, filename)
-      file_size = bytes.size.to_i64
+      actual_size = file_size || bytes.size.to_i64
 
       case fmt
       in Format::PNG
-        inspect_png(bytes, file_size, filename)
+        inspect_png(bytes, actual_size, filename)
       in Format::JPEG
-        inspect_jpeg(bytes, file_size, filename)
+        inspect_jpeg(bytes, actual_size, filename)
       in Format::WebP
-        inspect_webp(bytes, file_size, filename)
+        inspect_webp(bytes, actual_size, filename)
       in Format::TGA
         tga = TGA.inspect(bytes)
         ImageInfo.new(
@@ -269,7 +273,7 @@ module Luster
           channels: tga.channels,
           bit_depth: tga.bit_depth,
           has_alpha: tga.has_alpha?,
-          file_size: file_size,
+          file_size: actual_size,
           path: filename
         )
       in Format::HDR
@@ -281,7 +285,7 @@ module Luster
           channels: 3,
           bit_depth: 32,
           has_alpha: false,
-          file_size: file_size,
+          file_size: actual_size,
           path: filename
         )
       in Format::KTX2
@@ -293,7 +297,7 @@ module Luster
           channels: k.channels,
           bit_depth: k.bit_depth,
           has_alpha: k.has_alpha?,
-          file_size: file_size,
+          file_size: actual_size,
           path: filename,
           mip_levels: k.level_count,
           face_count: k.face_count,
@@ -309,7 +313,7 @@ module Luster
           channels: d.channels,
           bit_depth: d.bit_depth,
           has_alpha: d.has_alpha?,
-          file_size: file_size,
+          file_size: actual_size,
           path: filename,
           mip_levels: d.level_count,
           face_count: d.face_count,
@@ -380,6 +384,9 @@ module Luster
           height = IO::ByteFormat::BigEndian.decode(UInt16, bytes[pos + 3, 2]).to_i32
           width = IO::ByteFormat::BigEndian.decode(UInt16, bytes[pos + 5, 2]).to_i32
           channels = bytes[pos + 7].to_i32
+          if width <= 0 || height <= 0 || channels <= 0
+            raise FormatError.new("Invalid JPEG dimensions or channel count (#{width}x#{height}, #{channels}ch)")
+          end
           return ImageInfo.new(
             format: Format::JPEG,
             width: width,

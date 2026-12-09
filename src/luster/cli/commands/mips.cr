@@ -77,6 +77,7 @@ module Luster
           if strip
             fmt = out_fmt || Format::PNG
             strip_img = Transforms::Mips.to_strip(levels)
+            Formatters.warn_ignored_container_flags(stderr, fmt, pixel_format, supercompression)
             if fmt.gpu_container?
               Luster.write_gpu_container(
                 out_target,
@@ -86,9 +87,6 @@ module Luster
                 supercompression: supercompression
               )
             else
-              if pixel_format || !supercompression.none?
-                stderr.puts "Warning: --pixel-format/--supercompression are ignored for non-container format '#{fmt.label}'"
-              end
               Luster.write(out_target, strip_img, format: fmt, quality: quality)
             end
             stdout.puts "Wrote mip strip #{out_target} (#{strip_img.width}x#{strip_img.height}, #{levels.size} levels, #{fmt.label})"
@@ -96,6 +94,7 @@ module Luster
           end
 
           if out_fmt && out_fmt.gpu_container?
+            Formatters.warn_ignored_container_flags(stderr, out_fmt, nil, supercompression)
             packed = levels.map { |lvl| [lvl] }
             Luster.write_gpu_container(
               out_target,
@@ -110,16 +109,10 @@ module Luster
 
           # Individual mip files
           fmt = out_fmt || (img.color_space.hdr? ? Format::HDR : Format::PNG)
-          if pixel_format || !supercompression.none?
-            stderr.puts "Warning: --pixel-format/--supercompression are ignored for non-container format '#{fmt.label}'"
-          end
+          Formatters.warn_ignored_container_flags(stderr, fmt, pixel_format, supercompression)
           in_stem = File.basename(in_path, File.extname(in_path))
 
-          out_dir, stem = if File.extname(out_target).empty?
-                            {out_target, in_stem}
-                          else
-                            {File.dirname(out_target), File.basename(out_target, File.extname(out_target))}
-                          end
+          out_dir, stem = Formatters.resolve_out_dir_and_stem(out_target, in_stem)
           Luster.mkdir_p(out_dir)
 
           levels.each_with_index do |lvl, idx|
