@@ -75,7 +75,7 @@ module Luster
             opt_parser.on("--supercompression MODE", "KTX2 supercompression: none (default) or zlib") { |v| supercompression = Codec::KTX2::Supercompression.parse(v) }
             opt_parser.on("--format FMT", "Output format: hdr, png, webp, jpg, tga, ktx2, dds") { |v| explicit_format = Format.parse(v) }
             opt_parser.on("--color-space CS", "Override input color space: srgb, linear, hdr") { |v| color_space = ColorSpace.parse(v) }
-            opt_parser.on("--quality Q", "JPEG quality 1-100 (default 90)") { |v| quality = v.to_i32 }
+            opt_parser.on("--quality Q", "JPEG/WebP quality 1-100 (default 90)") { |v| quality = v.to_i32 }
             opt_parser.on("-h", "--help", "Show help") { show_help = true }
             opt_parser.unknown_args do |remaining|
               positionals.concat(remaining)

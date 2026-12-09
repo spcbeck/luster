@@ -21,7 +21,7 @@ module Luster
             opt_parser.on("--res-root DIR", "Godot project root for res:// paths") { |v| overrides.res_root = v }
             opt_parser.on("--max-size PX", "Maximum texture dimension in pixels") { |v| overrides.max_size = v.to_i32 }
             opt_parser.on("--format FMT", "Output format: png (default), webp, jpg, tga, hdr, ktx2, dds") { |v| overrides.format = Format.parse(v) }
-            opt_parser.on("--quality Q", "JPEG quality 1-100 (default 90)") { |v| overrides.quality = v.to_i32 }
+            opt_parser.on("--quality Q", "JPEG/WebP quality 1-100 (default 90)") { |v| overrides.quality = v.to_i32 }
             opt_parser.on("--filter NAME", "Resize filter: lanczos (default), bicubic, bilinear, box") { |v| overrides.filter = Transforms::Resize::Filter.parse(v) }
             opt_parser.on("--normal-convention MODE", "Normal map convention: auto (default), gl, dx") { |v| overrides.normal_convention = PBR::NormalConvention.parse(v) }
             opt_parser.on("--bleed", "Apply alpha-edge bleed to albedo textures") { overrides.bleed = true }

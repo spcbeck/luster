@@ -303,4 +303,260 @@ describe Luster::Codec do
       info.file_size.should eq(padded.size.to_i64)
     end
   end
+
+  it "round-trips JPEG chroma/luma accurately, writes zigzag DQT, and reads from File IO" do
+    solid_colors = [
+      {255_u8, 0_u8, 0_u8},
+      {0_u8, 255_u8, 0_u8},
+      {0_u8, 0_u8, 255_u8},
+      {180_u8, 100_u8, 50_u8},
+      {128_u8, 128_u8, 128_u8},
+      {255_u8, 255_u8, 255_u8},
+      {0_u8, 0_u8, 0_u8},
+    ]
+
+    solid_colors.each do |r, g, b|
+      cr_img = CrImage.nrgba(16, 16)
+      16.times do |y|
+        16.times { |x| cr_img[x, y] = CrImage::Color::NRGBA.new(r, g, b, 255_u8) }
+      end
+      io = IO::Memory.new
+      CrImage::JPEG.write(io, cr_img, 90)
+      io.rewind
+      cr_dec = CrImage::JPEG.read(io)
+      out_c = cr_dec.at(8, 8).to_rgba8
+      (out_c.r.to_i32 - r.to_i32).abs.should be <= 6
+      (out_c.g.to_i32 - g.to_i32).abs.should be <= 6
+      (out_c.b.to_i32 - b.to_i32).abs.should be <= 6
+
+      luster_img = Luster::Image.solid(16, 16, r.to_f32 / 255.0_f32, g.to_f32 / 255.0_f32, b.to_f32 / 255.0_f32, 1.0_f32, Luster::ColorSpace::Linear)
+      jpg_bytes = Luster.encode(luster_img, format: Luster::Format::JPEG, quality: 90)
+      luster_dec = Luster.decode(jpg_bytes, color_space: Luster::ColorSpace::Linear)
+      lr, lg, lb, la = luster_dec.pixel(8, 8)
+      (lr * 255.0_f32 - r.to_f32).abs.should be <= 6.0_f32
+      (lg * 255.0_f32 - g.to_f32).abs.should be <= 6.0_f32
+      (lb * 255.0_f32 - b.to_f32).abs.should be <= 6.0_f32
+      la.should be_close(1.0_f32, 1e-4_f32)
+    end
+
+    # Gradient round-trip + DQT zigzag order verification + File IO BitReader path
+    grad = CrImage.nrgba(32, 32)
+    32.times do |y|
+      32.times do |x|
+        grad[x, y] = CrImage::Color::NRGBA.new((x * 8).to_u8, (y * 8).to_u8, ((x + y) * 4).to_u8, 255_u8)
+      end
+    end
+    grad_io = IO::Memory.new
+    CrImage::JPEG.write(grad_io, grad, 90)
+    grad_bytes = grad_io.to_slice
+
+    # Locate first DQT (0xFF 0xDB) and verify luminance table is stored in ZIGZAG order
+    expected_lum = CrImage::JPEG.scale_quant_table(CrImage::JPEG::STANDARD_LUMINANCE_QUANT_TABLE, 90)
+    dqt_pos = (0...(grad_bytes.size - 68)).find { |i| grad_bytes[i] == 0xFF_u8 && grad_bytes[i + 1] == 0xDB_u8 }
+    dqt_pos.should_not be_nil
+    pos = dqt_pos.not_nil!
+    64.times do |i|
+      grad_bytes[pos + 5 + i].should eq(expected_lum[CrImage::JPEG::Writer::ZIGZAG[i]].to_u8)
+    end
+
+    SpecFixtures.with_temp_dir do |dir|
+      jpg_path = File.join(dir, "grad.jpg")
+      File.write(jpg_path, grad_bytes)
+      file_dec = File.open(jpg_path, "rb") { |file| CrImage::JPEG.read(file) }
+      c_corner = file_dec.at(0, 0).to_rgba8
+      c_mid = file_dec.at(16, 16).to_rgba8
+      c_corner.r.to_i32.should be <= 12
+      c_corner.g.to_i32.should be <= 12
+      (c_mid.r.to_i32 - 128).abs.should be <= 12
+      (c_mid.g.to_i32 - 128).abs.should be <= 12
+      (c_mid.b.to_i32 - 128).abs.should be <= 12
+    end
+  end
+
+  it "encodes and decodes high-contrast rgb24 and pal8 inputs to JPEG without OverflowError" do
+    rng = Random.new(42)
+
+    # High-contrast rgb24 image across odd/even dimensions and quality levels
+    [{16, 16}, {17, 13}, {31, 29}].each do |w, height|
+      rgb24 = CrImage.rgba(w, height)
+      height.times do |y|
+        w.times do |x|
+          rgb24[x, y] = CrImage::Color::RGBA.new(
+            rng.rand(256).to_u8,
+            rng.rand(256).to_u8,
+            rng.rand(256).to_u8,
+            255_u8
+          )
+        end
+      end
+      png_io = IO::Memory.new
+      CrImage::PNG.write(png_io, rgb24)
+      png_bytes = png_io.to_slice
+      decoded_png_cr = CrImage::PNG.read(IO::Memory.new(png_bytes))
+      luster_png = Luster.decode(png_bytes, color_space: Luster::ColorSpace::SRGB)
+
+      [1, 50, 75, 90, 95, 100].each do |quality|
+        jio = IO::Memory.new
+        CrImage::JPEG.write(jio, decoded_png_cr, quality)
+        jio.rewind
+        dec_cr = CrImage::JPEG.read(jio)
+        dec_cr.bounds.width.should eq(w)
+        dec_cr.bounds.height.should eq(height)
+
+        luster_jpg = Luster.encode(luster_png, format: Luster::Format::JPEG, quality: quality)
+        dec_luster = Luster.decode(luster_jpg, color_space: Luster::ColorSpace::SRGB)
+        dec_luster.width.should eq(w)
+        dec_luster.height.should eq(height)
+      end
+    end
+
+    # Paletted (pal8) PNG across qualities
+    pal = CrImage::Color::Palette.new((0...32).map do |i|
+      CrImage::Color::RGBA.new(
+        ((i * 53) & 255).to_u8,
+        ((255 - i * 19) & 255).to_u8,
+        ((i * 97) & 255).to_u8,
+        255_u8
+      ).as(CrImage::Color::Color)
+    end)
+    pal_img = CrImage::Paletted.new(CrImage.rect(0, 0, 23, 19), pal)
+    19.times do |y|
+      23.times { |x| pal_img.set_color_index(x, y, rng.rand(32).to_u8) }
+    end
+    pal_png_io = IO::Memory.new
+    CrImage::PNG.write(pal_png_io, pal_img)
+    pal_png_bytes = pal_png_io.to_slice
+    pal_png_bytes[25].should eq(3_u8)
+
+    pal_cr = CrImage::PNG.read(IO::Memory.new(pal_png_bytes))
+    pal_luster = Luster.decode(pal_png_bytes, color_space: Luster::ColorSpace::SRGB)
+    [1, 50, 75, 90, 95, 100].each do |quality|
+      jio = IO::Memory.new
+      CrImage::JPEG.write(jio, pal_cr, quality)
+      jio.rewind
+      dec_cr = CrImage::JPEG.read(jio)
+      dec_cr.bounds.width.should eq(23)
+      dec_cr.bounds.height.should eq(19)
+
+      luster_jpg = Luster.encode(pal_luster, format: Luster::Format::JPEG, quality: quality)
+      dec_luster = Luster.decode(luster_jpg, color_space: Luster::ColorSpace::SRGB)
+      dec_luster.width.should eq(23)
+      dec_luster.height.should eq(19)
+    end
+  end
+
+  it "respects quality in CrImage::WEBP.write and Luster WebP encoding" do
+    rng = Random.new(1337)
+    w = 64
+    h = 64
+    img = Luster::Image.new(w, h, Luster::ColorSpace::Linear)
+    cr_img = CrImage.nrgba(w, h)
+    h.times do |y|
+      w.times do |x|
+        r = ((x * 4 + rng.rand(12)) & 255).to_u8
+        g = ((y * 4 + rng.rand(12)) & 255).to_u8
+        b = (((x + y) * 2 + rng.rand(12)) & 255).to_u8
+        a = ((x + y) % 5 == 0 ? 180_u8 : 255_u8)
+        cr_img[x, y] = CrImage::Color::NRGBA.new(r, g, b, a)
+        img.set_pixel(x, y, r.to_f32 / 255.0_f32, g.to_f32 / 255.0_f32, b.to_f32 / 255.0_f32, a.to_f32 / 255.0_f32)
+      end
+    end
+
+    w50 = Luster.encode(img, format: Luster::Format::WebP, quality: 50)
+    w80 = Luster.encode(img, format: Luster::Format::WebP, quality: 80)
+    w100 = Luster.encode(img, format: Luster::Format::WebP, quality: 100)
+
+    w50.size.should be < w80.size
+    w80.size.should be < w100.size
+
+    # Quality 100 is bit-exact lossless
+    dec100 = Luster.decode(w100, color_space: Luster::ColorSpace::Linear)
+    h.times do |y|
+      w.times do |x|
+        r0, g0, b0, a0 = img.pixel(x, y)
+        r1, g1, b1, a1 = dec100.pixel(x, y)
+        (r1 - r0).abs.should be <= 1e-5_f32
+        (g1 - g0).abs.should be <= 1e-5_f32
+        (b1 - b0).abs.should be <= 1e-5_f32
+        (a1 - a0).abs.should be <= 1e-5_f32
+      end
+    end
+
+    # Direct CrImage::WEBP.write quality overload
+    cr_io50 = IO::Memory.new
+    cr_io100 = IO::Memory.new
+    CrImage::WEBP.write(cr_io50, cr_img, 50)
+    CrImage::WEBP.write(cr_io100, cr_img, 100)
+    cr_io50.size.should be < cr_io100.size
+
+    expect_raises(ArgumentError) do
+      CrImage::WEBP::Options.new(quality: 101)
+    end
+    expect_raises(ArgumentError) do
+      CrImage::WEBP.write(IO::Memory.new, cr_img, -1)
+    end
+  end
+
+  it "uses VP8L palette indexing for pal8 PNGs and skips it for >256-color images" do
+    [1, 2, 4, 16, 64, 256].each do |num_colors|
+      pal = CrImage::Color::Palette.new((0...num_colors).map do |i|
+        CrImage::Color::NRGBA.new(
+          ((i * 37 + 10) & 255).to_u8,
+          ((i * 73 + 20) & 255).to_u8,
+          ((i * 113 + 30) & 255).to_u8,
+          (i.even? ? 255_u8 : 160_u8)
+        ).as(CrImage::Color::Color)
+      end)
+      w = 32
+      h = 32
+      pal_img = CrImage::Paletted.new(CrImage.rect(0, 0, w, h), pal)
+      h.times do |y|
+        w.times do |x|
+          pal_img.set_color_index(x, y, ((y * w + x) % num_colors).to_u8)
+        end
+      end
+
+      png_io = IO::Memory.new
+      CrImage::PNG.write(png_io, pal_img)
+      png_bytes = png_io.to_slice
+      png_bytes[25].should eq(3_u8)
+
+      # Direct CrImage::WEBP.write on CrImage::Paletted
+      cr_webp_io = IO::Memory.new
+      CrImage::WEBP.write(cr_webp_io, CrImage::PNG.read(IO::Memory.new(png_bytes)), 100)
+      cr_webp = cr_webp_io.to_slice
+      (cr_webp[25] & 0x07_u8).should eq(0x07_u8)
+
+      # Luster decode -> encode WebP
+      luster_img = Luster.decode(png_bytes, color_space: Luster::ColorSpace::SRGB)
+      luster_webp = Luster.encode(luster_img, format: Luster::Format::WebP, quality: 100)
+      (luster_webp[25] & 0x07_u8).should eq(0x07_u8)
+
+      decoded = Luster.decode(luster_webp, color_space: Luster::ColorSpace::SRGB)
+      h.times do |y|
+        w.times do |x|
+          r0, g0, b0, a0 = luster_img.pixel(x, y)
+          r1, g1, b1, a1 = decoded.pixel(x, y)
+          r1.should be_close(r0, 1e-4_f32)
+          g1.should be_close(g0, 1e-4_f32)
+          b1.should be_close(b0, 1e-4_f32)
+          a1.should be_close(a0, 1e-4_f32)
+        end
+      end
+    end
+
+    # >256 unique colors should NOT emit TRANSFORM_COLOR_INDEXING (type 3)
+    photo = Luster::Image.new(32, 32, Luster::ColorSpace::Linear)
+    32.times do |y|
+      32.times do |x|
+        idx = y * 32 + x
+        r_val = (idx & 255).to_f32 / 255.0_f32
+        g_val = (((idx >> 2) ^ (idx * 7)) & 255).to_f32 / 255.0_f32
+        b_val = (((idx * 13) + (idx >> 5)) & 255).to_f32 / 255.0_f32
+        photo.set_pixel(x, y, r_val, g_val, b_val, 1.0_f32)
+      end
+    end
+    photo_webp = Luster.encode(photo, format: Luster::Format::WebP, quality: 100)
+    (photo_webp[25] & 0x07_u8).should_not eq(0x07_u8)
+  end
 end

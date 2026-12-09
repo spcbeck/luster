@@ -1,4 +1,6 @@
 require "crimage"
+require "./crimage_jpeg_patch"
+require "./crimage_webp_patch"
 
 module Luster
   module Codec
@@ -40,7 +42,8 @@ module Luster
           q = quality.clamp(1, 100)
           CrImage::JPEG.write(io, to_nrgba(image), q)
         when .web_p?
-          CrImage::WEBP.write(io, to_nrgba(image))
+          q = quality.clamp(1, 100)
+          CrImage::WEBP.write(io, to_nrgba(image), CrImage::WEBP::Options.new(quality: q))
         else
           raise FormatError.new("CrImage adapter does not handle #{format}")
         end
