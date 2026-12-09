@@ -411,8 +411,6 @@ module Luster
       end
 
       chunk = bytes[12, 4]
-      width = 0
-      height = 0
       has_alpha = false
 
       if chunk == "VP8 ".to_slice
