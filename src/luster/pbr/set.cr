@@ -377,7 +377,8 @@ module Luster
         end
 
         if emissive_path = set[Slot::Emissive]
-          img = Luster.read(emissive_path, color_space: ColorSpace::SRGB)
+          emissive_cs = Format.from_extension?(emissive_path) == Format::HDR ? ColorSpace::HDR : ColorSpace::SRGB
+          img = Luster.read(emissive_path, color_space: emissive_cs)
           processed = Transforms::Resize.call(
             img,
             max_size: options.effective_max_size(Slot::Emissive),
@@ -394,7 +395,8 @@ module Luster
         end
 
         if data_path = set[Slot::Data]
-          img = Luster.read(data_path, color_space: ColorSpace::Linear)
+          data_cs = Format.from_extension?(data_path) == Format::HDR ? ColorSpace::HDR : ColorSpace::Linear
+          img = Luster.read(data_path, color_space: data_cs)
           processed = Transforms::Resize.call(
             img,
             max_size: options.effective_max_size(Slot::Data),
@@ -463,7 +465,7 @@ module Luster
         options : CookOptions,
         normal_map : Bool = false,
         is_data : Bool = false,
-        atomic : Bool = false,
+        atomic : Bool = true,
       ) : Nil
         if options.format.ktx2? && (km = options.ktx2_mode)
           if pf = options.pixel_format

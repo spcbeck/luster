@@ -126,7 +126,15 @@ module Luster
             out_file = op.nil? ? "" : op
             in_path = positionals[0]
             ecs = explicit_color_space
-            cs = normal_mode ? ColorSpace::Linear : (ecs.nil? ? ColorSpace::SRGB : ecs)
+            cs = if normal_mode
+                   ColorSpace::Linear
+                 elsif ecs
+                   ecs
+                 elsif Format.from_extension?(in_path) == Format::HDR
+                   ColorSpace::HDR
+                 else
+                   ColorSpace::SRGB
+                 end
             img = Luster.read(in_path, color_space: cs)
             flt = filter
             bld = bleed
@@ -384,6 +392,8 @@ module Luster
                  ColorSpace::Linear
                elsif ecs = explicit_color_space
                  ecs
+               elsif info.format.hdr?
+                 ColorSpace::HDR
                elsif slot == PBR::Slot::Unknown
                  ColorSpace::SRGB
                else

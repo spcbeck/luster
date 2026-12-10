@@ -273,4 +273,43 @@ describe "Pure-Crystal KTX2 and DDS GPU containers" do
       Luster::Codec::KTX2.decode(bomb_ktx)
     end
   end
+
+  it "decodes legacy opaque BGRX DDS with alpha = 1.0 and rejects DX10 array/3D slices" do
+    buf = Bytes.new(144, 0_u8)
+    Luster::Codec::DDS::MAGIC.copy_to(buf)
+    IO::ByteFormat::LittleEndian.encode(124_u32, buf[4, 4])
+    flags = Luster::Codec::DDS::DDSD_CAPS | Luster::Codec::DDS::DDSD_HEIGHT | Luster::Codec::DDS::DDSD_WIDTH | Luster::Codec::DDS::DDSD_PIXELFORMAT
+    IO::ByteFormat::LittleEndian.encode(flags, buf[8, 4])
+    IO::ByteFormat::LittleEndian.encode(2_u32, buf[12, 4])
+    IO::ByteFormat::LittleEndian.encode(2_u32, buf[16, 4])
+    IO::ByteFormat::LittleEndian.encode(32_u32, buf[76, 4])
+    IO::ByteFormat::LittleEndian.encode(Luster::Codec::DDS::DDPF_RGB, buf[80, 4])
+    IO::ByteFormat::LittleEndian.encode(32_u32, buf[88, 4])
+    IO::ByteFormat::LittleEndian.encode(0x00FF0000_u32, buf[92, 4])
+    IO::ByteFormat::LittleEndian.encode(0x0000FF00_u32, buf[96, 4])
+    IO::ByteFormat::LittleEndian.encode(0x000000FF_u32, buf[100, 4])
+    buf[128] = 64_u8
+    buf[129] = 128_u8
+    buf[130] = 255_u8
+    buf[131] = 0_u8
+
+    info = Luster::Codec::DDS.inspect(buf)
+    info.has_alpha?.should be_false
+    decoded = Luster::Codec::DDS.decode(buf, color_space: Luster::ColorSpace::Linear)
+    decoded.mip_levels[0][0].pixel(0, 0)[3].should eq(1.0_f32)
+
+    dx10_arr = Bytes.new(148, 0_u8)
+    Luster::Codec::DDS::MAGIC.copy_to(dx10_arr)
+    IO::ByteFormat::LittleEndian.encode(124_u32, dx10_arr[4, 4])
+    IO::ByteFormat::LittleEndian.encode(flags, dx10_arr[8, 4])
+    IO::ByteFormat::LittleEndian.encode(2_u32, dx10_arr[12, 4])
+    IO::ByteFormat::LittleEndian.encode(2_u32, dx10_arr[16, 4])
+    IO::ByteFormat::LittleEndian.encode(32_u32, dx10_arr[76, 4])
+    IO::ByteFormat::LittleEndian.encode(Luster::Codec::DDS::DDPF_FOURCC, dx10_arr[80, 4])
+    "DX10".to_slice.copy_to(dx10_arr[84, 4])
+    IO::ByteFormat::LittleEndian.encode(28_u32, dx10_arr[128, 4])
+    IO::ByteFormat::LittleEndian.encode(3_u32, dx10_arr[132, 4])
+    IO::ByteFormat::LittleEndian.encode(4_u32, dx10_arr[140, 4]) # arraySize = 4
+    expect_raises(Luster::FormatError) { Luster::Codec::DDS.decode(dx10_arr) }
+  end
 end

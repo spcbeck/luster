@@ -84,9 +84,9 @@ module Luster
           normal_path: normal_path,
           emissive_path: emissive_path
         )
-        dir = File.dirname(output_path)
-        Luster.mkdir_p(dir)
-        File.write(output_path, content)
+        Luster.atomic_write(output_path) do |file|
+          file.print(content)
+        end
       rescue ex : File::Error
         raise Error.new("Cannot write '#{output_path}': #{ex.message}")
       end

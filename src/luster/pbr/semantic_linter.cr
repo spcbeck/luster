@@ -54,7 +54,12 @@ module Luster
         return issues unless need_normal || need_channels || need_alpha
 
         cs = slot.srgb? ? ColorSpace::SRGB : ColorSpace::Linear
-        img = Luster.read(path, color_space: cs)
+        img = begin
+          Luster.read(path, color_space: cs)
+        rescue ex : FormatError
+          return issues if info.format.gpu_container?
+          raise ex
+        end
 
         if need_normal
           audit_normal_map(path, img, slot, issues)

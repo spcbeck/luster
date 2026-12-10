@@ -742,4 +742,20 @@ describe Luster::Codec do
       end
     end
   end
+
+  it "detects PNG tRNS transparency in Codec.inspect on indexed and grayscale PNGs" do
+    # Indexed (color_type=3) 2x1 PNG with PLTE + tRNS alpha < 255
+    pal = CrImage::Color::Palette.new([
+      CrImage::Color::NRGBA.new(255_u8, 0_u8, 0_u8, 128_u8).as(CrImage::Color::Color),
+      CrImage::Color::NRGBA.new(0_u8, 255_u8, 0_u8, 255_u8).as(CrImage::Color::Color),
+    ])
+    pal_img = CrImage::Paletted.new(CrImage.rect(0, 0, 2, 1), pal)
+    pal_img.set_color_index(0, 0, 0_u8)
+    pal_img.set_color_index(1, 0, 1_u8)
+    io = IO::Memory.new
+    CrImage::PNG.write(io, pal_img)
+    info = Luster.inspect(io.to_slice, filename: "indexed_trns.png")
+    info.has_alpha?.should be_true
+    info.channels.should eq(4)
+  end
 end

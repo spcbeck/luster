@@ -31,9 +31,9 @@ module Luster
       end
 
       def save(path : String) : Nil
-        dir = File.dirname(path)
-        Luster.mkdir_p(dir)
-        File.write(path, to_pretty_json)
+        Luster.atomic_write(path) do |file|
+          file.print(to_pretty_json)
+        end
       rescue ex : File::Error
         raise Error.new("Cannot write cache '#{path}': #{ex.message}")
       end

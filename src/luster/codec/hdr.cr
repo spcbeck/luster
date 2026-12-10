@@ -249,12 +249,12 @@ module Luster
       end
 
       private def self.float_to_rgbe(r : Float32, g : Float32, b : Float32) : {UInt8, UInt8, UInt8, UInt8}
-        rf = r < 0.0_f32 ? 0.0 : r.to_f64
-        gf = g < 0.0_f32 ? 0.0 : g.to_f64
-        bf = b < 0.0_f32 ? 0.0 : b.to_f64
+        rf = (r.finite? && r > 0.0_f32) ? r.to_f64 : 0.0
+        gf = (g.finite? && g > 0.0_f32) ? g.to_f64 : 0.0
+        bf = (b.finite? && b > 0.0_f32) ? b.to_f64 : 0.0
 
         max_v = Math.max(rf, Math.max(gf, bf))
-        return {0_u8, 0_u8, 0_u8, 0_u8} if max_v < 1e-32
+        return {0_u8, 0_u8, 0_u8, 0_u8} if !max_v.finite? || max_v < 1e-32
 
         mant, exp = Math.frexp(max_v)
         scale = mant * 256.0 / max_v

@@ -52,4 +52,26 @@ describe Luster::Codec::HDR do
     raw_decoded = Luster::Codec::HDR.decode(raw_io.to_slice)
     (raw_decoded.pixel(12, 2)[0] - 42.5_f32).abs.should be < 0.85_f32
   end
+
+  it "sanitizes NaN and Infinity pixels in HDR.encode instead of crashing and preserves >1.0 HDR values on CLI resize" do
+    img = Luster::Image.new(4, 2, Luster::ColorSpace::HDR)
+    img.set_pixel(0, 0, Float32::NAN, 1.0_f32, 0.5_f32, 1.0_f32)
+    img.set_pixel(1, 0, Float32::INFINITY, 2.0_f32, 0.25_f32, 1.0_f32)
+    bytes = Luster.encode(img, format: Luster::Format::HDR)
+    decoded = Luster.decode(bytes)
+    decoded.width.should eq(4)
+    decoded.pixel(0, 0).each(&.finite?.should(be_true))
+
+    SpecFixtures.with_temp_dir do |dir|
+      hdr_in = File.join(dir, "sky_emissive.hdr")
+      hdr_out = File.join(dir, "sky_resized.hdr")
+      bright = Luster::Image.solid(8, 8, 8.0_f32, 2.0_f32, 0.5_f32, 1.0_f32, Luster::ColorSpace::HDR)
+      Luster.write(hdr_in, bright)
+
+      Luster::CLI.run(["resize", hdr_in, "-o", hdr_out, "--max-size", "4"]).should eq(0)
+      resized = Luster.read(hdr_out)
+      resized.width.should eq(4)
+      resized.pixel(0, 0)[0].should be > 5.0_f32
+    end
+  end
 end

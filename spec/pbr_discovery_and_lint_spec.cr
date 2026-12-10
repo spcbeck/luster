@@ -450,4 +450,22 @@ describe "Multi-livery PBR discovery, per-slot caps, glob configs, semantic lint
       end
     end
   end
+
+  it "skips unsupported KTX2 pixel formats in PBR::SemanticLinter without crashing Checker.run" do
+    SpecFixtures.with_temp_dir do |dir|
+      ktx_path = File.join(dir, "hull_basecolor.ktx2")
+      buf = Bytes.new(80, 0_u8)
+      Luster::Codec::KTX2::MAGIC.copy_to(buf)
+      IO::ByteFormat::LittleEndian.encode(44_u32, buf[12, 4]) # VK_FORMAT_B8G8R8A8_UNORM (unsupported decode)
+      IO::ByteFormat::LittleEndian.encode(1_u32, buf[16, 4])
+      IO::ByteFormat::LittleEndian.encode(8_u32, buf[20, 4])
+      IO::ByteFormat::LittleEndian.encode(8_u32, buf[24, 4])
+      IO::ByteFormat::LittleEndian.encode(1_u32, buf[36, 4])
+      IO::ByteFormat::LittleEndian.encode(1_u32, buf[40, 4])
+      File.write(ktx_path, buf)
+
+      report = Luster::Checker.run([ktx_path], Luster::Checker::Config.new(forbid_unused_alpha: true))
+      report.files_checked.should eq(1)
+    end
+  end
 end

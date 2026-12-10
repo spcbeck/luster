@@ -379,6 +379,32 @@ module Luster
                             else           {4, true}
                             end
 
+      if color_type == 0_u8 || color_type == 2_u8 || color_type == 3_u8
+        pos = 33
+        while pos + 12 <= bytes.size
+          chunk_len = IO::ByteFormat::BigEndian.decode(UInt32, bytes[pos, 4])
+          ctype = String.new(bytes[pos + 4, 4])
+          break if ctype == "IDAT" || ctype == "IEND"
+
+          if ctype == "tRNS" && chunk_len > 0_u32
+            has_trns_alpha = if color_type == 3_u8 && pos.to_i64 + 8_i64 + chunk_len.to_i64 <= bytes.size.to_i64
+                               bytes[pos + 8, chunk_len.to_i32].any? { |alpha| alpha < 255_u8 }
+                             else
+                               true
+                             end
+            if has_trns_alpha
+              has_alpha = true
+              channels = color_type == 0_u8 ? 2 : 4
+            end
+            break
+          end
+
+          next_pos = pos.to_i64 + 12_i64 + chunk_len.to_i64
+          break if next_pos <= pos.to_i64 || next_pos > bytes.size.to_i64
+          pos = next_pos.to_i32
+        end
+      end
+
       ImageInfo.new(
         format: Format::PNG,
         width: width,
