@@ -110,10 +110,11 @@ module Luster
                        stderr.puts "Error: specify --orm or at least one channel source (--r/--g/--b/--a)"
                        return 1
                      end
-                     r_src = resolve_channel_source(r_spec, 0.0_f32, invert_r)
-                     g_src = resolve_channel_source(g_spec, 0.0_f32, invert_g)
-                     b_src = resolve_channel_source(b_spec, 0.0_f32, invert_b)
-                     a_src = resolve_channel_source(a_spec, 1.0_f32, invert_a)
+                     decoded_cache = {} of {String, ColorSpace} => Image
+                     r_src = resolve_channel_source(r_spec, 0.0_f32, invert_r, decoded_cache)
+                     g_src = resolve_channel_source(g_spec, 0.0_f32, invert_g, decoded_cache)
+                     b_src = resolve_channel_source(b_spec, 0.0_f32, invert_b, decoded_cache)
+                     a_src = resolve_channel_source(a_spec, 1.0_f32, invert_a, decoded_cache)
                      Transforms::Pack.call(
                        r: r_src,
                        g: g_src,
@@ -138,9 +139,10 @@ module Luster
           spec : String?,
           default_constant : Float32,
           invert : Bool,
+          decoded_cache : Hash({String, ColorSpace}, Image),
         ) : Transforms::Pack::ChannelSource
           if s = spec
-            parse_channel_spec(s, ColorSpace::Linear, invert)
+            parse_channel_spec(s, ColorSpace::Linear, invert, decoded_cache)
           else
             Transforms::Pack::ChannelSource.constant(default_constant, invert)
           end
@@ -150,6 +152,7 @@ module Luster
           spec : String,
           color_space : ColorSpace = ColorSpace::Linear,
           invert : Bool = false,
+          decoded_cache : Hash({String, ColorSpace}, Image)? = nil,
         ) : Transforms::Pack::ChannelSource
           trimmed = spec.strip
           if val = trimmed.to_f32?
@@ -167,7 +170,12 @@ module Luster
             end
           end
 
-          img = Luster.read(path, color_space: color_space)
+          img = if cache = decoded_cache
+                  key = {File.expand_path(path), color_space}
+                  cache[key] ||= Luster.read(path, color_space: color_space)
+                else
+                  Luster.read(path, color_space: color_space)
+                end
           Transforms::Pack::ChannelSource.from_image(img, selector, invert)
         end
       end

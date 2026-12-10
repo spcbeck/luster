@@ -4,13 +4,32 @@ module Luster
     # (pure Crystal via `crimage`) and true lossy VP8 (via `cwebp`/`dwebp` on `PATH`).
     module WebP
       @@warned_missing_cwebp = Atomic(Bool).new(false)
+      @@exec_mutex = Mutex.new
+      @@cached_path_env : String? = nil
+      @@exec_cache = {} of String => String?
+
+      private def self.cached_executable(name : String) : String?
+        cur_path = ENV["PATH"]?
+        @@exec_mutex.synchronize do
+          if @@cached_path_env != cur_path
+            @@cached_path_env = cur_path
+            @@exec_cache.clear
+          end
+          if @@exec_cache.has_key?(name)
+            return @@exec_cache[name]
+          end
+          found = Process.find_executable(name)
+          @@exec_cache[name] = found
+          found
+        end
+      end
 
       def self.cwebp_available? : Bool
-        !Process.find_executable("cwebp").nil?
+        !cached_executable("cwebp").nil?
       end
 
       def self.dwebp_available? : Bool
-        !Process.find_executable("dwebp").nil?
+        !cached_executable("dwebp").nil?
       end
 
       def self.encode(image : Image, io : IO, quality : Int32 = 90, lossless : Bool? = nil) : Nil
@@ -20,7 +39,7 @@ module Luster
         when true
           encode_vp8l(image, io, 100)
         when false
-          cwebp_bin = Process.find_executable("cwebp")
+          cwebp_bin = cached_executable("cwebp")
           unless cwebp_bin
             raise FormatError.new("Lossy WebP encoding requires 'cwebp' on PATH, but it was not found")
           end
@@ -28,7 +47,7 @@ module Luster
         else
           if q >= 100
             encode_vp8l(image, io, 100)
-          elsif cwebp_bin = Process.find_executable("cwebp")
+          elsif cwebp_bin = cached_executable("cwebp")
             encode_cwebp(cwebp_bin, image, io, q)
           else
             warn_missing_cwebp_once
@@ -175,7 +194,7 @@ module Luster
       end
 
       private def self.decode_with_dwebp(bytes : Bytes, color_space : ColorSpace) : Image
-        dwebp_bin = Process.find_executable("dwebp")
+        dwebp_bin = cached_executable("dwebp")
         unless dwebp_bin
           raise FormatError.new("Lossy/VP8X WebP decoding requires 'dwebp' on PATH, but it was not found")
         end

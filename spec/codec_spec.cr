@@ -758,4 +758,11 @@ describe Luster::Codec do
     info.has_alpha?.should be_true
     info.channels.should eq(4)
   end
+
+  it "matches ColorSpace.srgb_to_linear identically via 16-bit srgb_u16_to_linear LUT" do
+    [0_u16, 1024_u16, 32768_u16, 65535_u16].each do |v|
+      expected = Luster::ColorSpace.srgb_to_linear(v.to_f32 / 65535.0_f32)
+      Luster::ColorSpace.srgb_u16_to_linear(v).should be_close(expected, 1e-6_f32)
+    end
+  end
 end

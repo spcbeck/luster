@@ -125,13 +125,13 @@ module Luster
             w.times do |x|
               src = row + x * 8
               dst = dst_row + x * 4
-              r = (pix[src].to_u16 << 8 | pix[src + 1].to_u16).to_f32 * inv_65535
-              g = (pix[src + 2].to_u16 << 8 | pix[src + 3].to_u16).to_f32 * inv_65535
-              b = (pix[src + 4].to_u16 << 8 | pix[src + 5].to_u16).to_f32 * inv_65535
+              r16 = pix[src].to_u16 << 8 | pix[src + 1].to_u16
+              g16 = pix[src + 2].to_u16 << 8 | pix[src + 3].to_u16
+              b16 = pix[src + 4].to_u16 << 8 | pix[src + 5].to_u16
               a = (pix[src + 6].to_u16 << 8 | pix[src + 7].to_u16).to_f32 * inv_65535
-              pixels[dst] = srgb ? ColorSpace.srgb_to_linear(r) : r
-              pixels[dst + 1] = srgb ? ColorSpace.srgb_to_linear(g) : g
-              pixels[dst + 2] = srgb ? ColorSpace.srgb_to_linear(b) : b
+              pixels[dst] = srgb ? ColorSpace.srgb_u16_to_linear(r16) : r16.to_f32 * inv_65535
+              pixels[dst + 1] = srgb ? ColorSpace.srgb_u16_to_linear(g16) : g16.to_f32 * inv_65535
+              pixels[dst + 2] = srgb ? ColorSpace.srgb_u16_to_linear(b16) : b16.to_f32 * inv_65535
               pixels[dst + 3] = a
             end
           end
@@ -147,12 +147,12 @@ module Luster
               dst = dst_row + x * 4
               a16 = pix[src + 6].to_u16 << 8 | pix[src + 7].to_u16
               if a16 == 65535_u16
-                r = (pix[src].to_u16 << 8 | pix[src + 1].to_u16).to_f32 * inv_65535
-                g = (pix[src + 2].to_u16 << 8 | pix[src + 3].to_u16).to_f32 * inv_65535
-                b = (pix[src + 4].to_u16 << 8 | pix[src + 5].to_u16).to_f32 * inv_65535
-                pixels[dst] = srgb ? ColorSpace.srgb_to_linear(r) : r
-                pixels[dst + 1] = srgb ? ColorSpace.srgb_to_linear(g) : g
-                pixels[dst + 2] = srgb ? ColorSpace.srgb_to_linear(b) : b
+                r16 = pix[src].to_u16 << 8 | pix[src + 1].to_u16
+                g16 = pix[src + 2].to_u16 << 8 | pix[src + 3].to_u16
+                b16 = pix[src + 4].to_u16 << 8 | pix[src + 5].to_u16
+                pixels[dst] = srgb ? ColorSpace.srgb_u16_to_linear(r16) : r16.to_f32 * inv_65535
+                pixels[dst + 1] = srgb ? ColorSpace.srgb_u16_to_linear(g16) : g16.to_f32 * inv_65535
+                pixels[dst + 2] = srgb ? ColorSpace.srgb_u16_to_linear(b16) : b16.to_f32 * inv_65535
                 pixels[dst + 3] = 1.0_f32
               elsif a16 == 0_u16
                 pixels[dst] = 0.0_f32
@@ -198,8 +198,8 @@ module Luster
             dst_row = y * w * 4
             w.times do |x|
               src = row + x * 2
-              v = (pix[src].to_u16 << 8 | pix[src + 1].to_u16).to_f32 * inv_65535
-              lin = srgb ? ColorSpace.srgb_to_linear(v) : v
+              v16 = pix[src].to_u16 << 8 | pix[src + 1].to_u16
+              lin = srgb ? ColorSpace.srgb_u16_to_linear(v16) : v16.to_f32 * inv_65535
               dst = dst_row + x * 4
               pixels[dst] = lin
               pixels[dst + 1] = lin
