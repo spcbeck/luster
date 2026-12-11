@@ -296,11 +296,7 @@ module Luster
             while tap_idx < tap_count
               src_row = tap_indices.unsafe_fetch(tap_idx) * row_floats
               weight = tap_weights.unsafe_fetch(tap_idx)
-              k = 0
-              while k < row_floats
-                acc_ptr[k] += src_ptr[src_row + k].to_f64 * weight
-                k += 1
-              end
+              SIMD.accumulate_weighted_row(acc_ptr, src_ptr + src_row, row_floats, weight)
               tap_idx += 1
             end
 
@@ -384,11 +380,7 @@ module Luster
             while tap_idx < tap_count
               src_row = tap_indices.unsafe_fetch(tap_idx) * w
               weight = tap_weights.unsafe_fetch(tap_idx)
-              x = 0
-              while x < w
-                acc_ptr[x] += src_ptr[src_row + x].to_f64 * weight
-                x += 1
-              end
+              SIMD.accumulate_weighted_row(acc_ptr, src_ptr + src_row, w, weight)
               tap_idx += 1
             end
 

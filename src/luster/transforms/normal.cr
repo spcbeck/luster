@@ -26,13 +26,7 @@ module Luster
         min_rows = (w.to_i64 * h.to_i64 >= 262_144_i64) ? 64 : Int32::MAX
 
         Parallel.each_row_chunk(h, min_rows: min_rows) do |y_start, y_end|
-          i = y_start * w
-          stop = y_end * w
-          while i < stop
-            idx = i * 4
-            pix_ptr[idx + 1] = 1.0_f32 - pix_ptr[idx + 1]
-            i += 1
-          end
+          SIMD.flip_y_range(pix_ptr, y_start * w, y_end * w)
         end
         image
       end
@@ -90,13 +84,7 @@ module Luster
         min_rows = (w.to_i64 * h.to_i64 >= 262_144_i64) ? 64 : Int32::MAX
 
         Parallel.each_row_chunk(h, min_rows: min_rows) do |y_start, y_end|
-          i = y_start * w
-          stop = y_end * w
-          while i < stop
-            idx = i * 4
-            heights_ptr[i] = ColorSpace.luma(src_ptr[idx], src_ptr[idx + 1], src_ptr[idx + 2])
-            i += 1
-          end
+          SIMD.rgb_to_luma_range(src_ptr, heights_ptr, y_start * w, y_end * w)
         end
 
         out = Image.new(w, h, ColorSpace::Linear)

@@ -72,6 +72,50 @@ module Luster
       return 255_u8 if c >= 1.0_f32
       ColorSpaceLUT::LINEAR_TO_SRGB_U8.unsafe_fetch((c * 65535.0_f32 + 0.5_f32).to_i32)
     end
+
+    # Converts linear scene-referred light (`1.0 == sdr_white_nits`) to SMPTE ST 2084 PQ `[0, 1]`.
+    def self.linear_to_pq(c : Float32, sdr_white_nits : Float64 = 100.0) : Float32
+      y = (c.to_f64 * sdr_white_nits / 10000.0).clamp(0.0, 1.0)
+      return 0.0_f32 if y <= 0.0
+      m1 = 0.1593017578125
+      m2 = 78.84375
+      c1 = 0.8359375
+      c2 = 18.8515625
+      c3 = 18.6875
+      ym1 = y ** m1
+      (((c1 + c2 * ym1) / (1.0 + c3 * ym1)) ** m2).clamp(0.0, 1.0).to_f32
+    end
+
+    # Converts SMPTE ST 2084 PQ `[0, 1]` back to linear scene-referred light (`1.0 == sdr_white_nits`).
+    def self.pq_to_linear(e : Float32, sdr_white_nits : Float64 = 100.0) : Float32
+      v = e.to_f64.clamp(0.0, 1.0)
+      return 0.0_f32 if v <= 0.0
+      vm2 = v ** (1.0 / 78.84375)
+      num = Math.max(vm2 - 0.8359375, 0.0)
+      den = Math.max(18.8515625 - 18.6875 * vm2, 1e-12)
+      y = (num / den) ** (1.0 / 0.1593017578125)
+      (y * 10000.0 / sdr_white_nits).to_f32
+    end
+
+    # Converts normalized linear light `[0, 1]` to ARIB STD-B67 / Rec. 2100 HLG `[0, 1]`.
+    def self.linear_to_hlg(c : Float32) : Float32
+      e = c.to_f64.clamp(0.0, 1.0)
+      if e <= 1.0 / 12.0
+        Math.sqrt(3.0 * e).to_f32
+      else
+        (0.17883277 * Math.log(12.0 * e - 0.28466892) + 0.55991073).clamp(0.0, 1.0).to_f32
+      end
+    end
+
+    # Converts HLG `[0, 1]` back to normalized linear light `[0, 1]`.
+    def self.hlg_to_linear(e : Float32) : Float32
+      v = e.to_f64.clamp(0.0, 1.0)
+      if v <= 0.5
+        ((v * v) / 3.0).to_f32
+      else
+        ((Math.exp((v - 0.55991073) / 0.17883277) + 0.28466892) / 12.0).to_f32
+      end
+    end
   end
 
   # Precomputed lookup tables for fast sRGB <-> linear channel conversion.

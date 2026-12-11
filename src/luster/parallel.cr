@@ -5,16 +5,14 @@ end
 module Luster
   # Cooperative/multi-threaded row-chunk (`each_row_chunk`) and work-stealing index (`each_index`) parallelization helper.
   #
-  # Uses `Fiber::ExecutionContext.default_workers_count` when compiled with `-Dexecution_context`,
-  # `System.cpu_count` under `-Dpreview_mt`, and falls back to `1` in single-threaded builds.
+  # Uses Crystal's default multi-threaded `Fiber::ExecutionContext.default_workers_count` and falls back to `1`
+  # when compiled with `-Dwithout_mt`.
   module Parallel
     def self.runtime_workers : Int32
-      {% if flag?(:execution_context) %}
-        Math.max(1, Fiber::ExecutionContext.default_workers_count)
-      {% elsif flag?(:preview_mt) %}
-        Math.max(1, System.cpu_count.to_i32)
-      {% else %}
+      {% if flag?(:without_mt) %}
         1
+      {% else %}
+        Math.max(1, Fiber::ExecutionContext.default_workers_count)
       {% end %}
     end
 

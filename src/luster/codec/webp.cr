@@ -9,7 +9,7 @@ module Luster
       @@native_encoder : NativeEncoder? = nil
       @@native_decoder : NativeDecoder? = nil
       @@warned_missing_cwebp = Atomic(Bool).new(false)
-      @@exec_mutex = Mutex.new
+      @@exec_mutex = Sync::Mutex.new
       @@cached_path_env : String? = nil
       @@exec_cache = {} of String => String?
 

@@ -5,7 +5,7 @@ A pure-Crystal PBR & game texture pipeline library and native CLI with first-cla
 ## Features
 
 - **Zero C dependencies** — single native binary built with Crystal and `naqvis/crimage`, featuring a pure-Crystal streaming PNG encoder (`8`/`16`-bit with `--png-compression` presets), pure-Crystal **TGA**, **Radiance HDR (`.hdr`)**, **KTX2** (with parallel level-4 ZLIB supercompression, optional Zstandard via `zstd` CLI, and optional BasisU `toktx`/`basisu`/`ktx`/`facet` delegation), and **DX10 DDS** codecs, plus **WebP** (optional `cwebp` or pure-Crystal VP8L fallback).
-- **Linear-light `Float32` pipeline & multi-core scaling** — exact IEC 61966-2-1 sRGB ↔ Linear transfer math with 8-bit sRGB decode LUTs, IEEE 754 Float16/Float32 GPU formats, wave-synchronized BFS alpha bleed, cache-friendly separable resampling, low-RSS streamed single-channel `pack`/`cook` decoding, and multi-core execution (`-Dexecution_context`) across resize, normal math, multi-file ORM packing, cubemap faces/mips, KTX2 zlib mips, and `cook`/`check`/`inspect` worker pools.
+- **Linear-light `Float32` pipeline & multi-core scaling** — exact IEC 61966-2-1 sRGB ↔ Linear transfer math with 8-bit sRGB decode LUTs, IEEE 754 Float16/Float32 GPU formats, wave-synchronized BFS alpha bleed, cache-friendly separable resampling, low-RSS streamed single-channel `pack`/`cook` decoding, `@[TargetFeature]` SIMD hot loops (NEON/AVX2), and multi-core execution across resize, normal math, multi-file ORM packing, cubemap faces/mips, KTX2 zlib mips, and `cook`/`check`/`inspect` worker pools.
 - **Space & skybox toolkit (`sky` / `cube`)** — convert 2:1 equirectangular panoramas ↔ 6-face cubemaps ↔ horizontal/vertical crosses & strips, adjust HDR EV exposure, and apply ACES/Reinhard tonemapping.
 - **In-memory `IO`/`Bytes`-first library API** — unified `Luster::TextureContainer` (`encode_gpu_container` / `decode_container`) so companion tools like [`facet`](https://github.com/spbeck/facet) and `geode` can decode, resize, pack, mipmap, and re-encode `.glb` and GPU container textures without temporary files.
 - **Godot 4 ready** — `--target godot4` packs `ORM` (`R=AO, G=Roughness, B=Metallic`), converts DirectX `Y-` normals to OpenGL `Y+`, emits `ORMMaterial3D` `.tres` files, and audits `.import` sidecars.
@@ -14,11 +14,11 @@ A pure-Crystal PBR & game texture pipeline library and native CLI with first-cla
 
 ```bash
 shards install
-shards build --release -Dexecution_context
+shards build --release
 ./bin/luster --version
 ```
 
-`-Dexecution_context` enables multi-core CPU scaling (configurable at runtime via `CRYSTAL_WORKERS`). Plain `shards build --release` also works as a single-threaded fallback on Crystal 1.14+.
+Multi-core CPU scaling is enabled by default on Crystal `>= 1.22.0` (configurable at runtime via `CRYSTAL_WORKERS`).
 
 ## CLI Commands
 
