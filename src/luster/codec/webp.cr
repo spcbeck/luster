@@ -3,10 +3,31 @@ module Luster
     # WebP encoder, decoder, and header inspector supporting both lossless VP8L
     # (pure Crystal via `crimage`) and true lossy VP8 (via `cwebp`/`dwebp` on `PATH`).
     module WebP
+      alias NativeEncoder = Proc(Bytes, Int32, Int32, Int32, Bool, Bytes?)
+      alias NativeDecoder = Proc(Bytes, {Bytes, Int32, Int32}?)
+
+      @@native_encoder : NativeEncoder? = nil
+      @@native_decoder : NativeDecoder? = nil
       @@warned_missing_cwebp = Atomic(Bool).new(false)
       @@exec_mutex = Mutex.new
       @@cached_path_env : String? = nil
       @@exec_cache = {} of String => String?
+
+      def self.native_encoder : NativeEncoder?
+        @@native_encoder
+      end
+
+      def self.native_encoder=(encoder : NativeEncoder?) : NativeEncoder?
+        @@native_encoder = encoder
+      end
+
+      def self.native_decoder : NativeDecoder?
+        @@native_decoder
+      end
+
+      def self.native_decoder=(decoder : NativeDecoder?) : NativeDecoder?
+        @@native_decoder = decoder
+      end
 
       private def self.cached_executable(name : String) : String?
         cur_path = ENV["PATH"]?
@@ -34,6 +55,23 @@ module Luster
 
       def self.encode(image : Image, io : IO, quality : Int32 = 90, lossless : Bool? = nil) : Nil
         q = quality.clamp(1, 100)
+
+        if enc = @@native_encoder
+          w = image.width
+          h = image.height
+          if w < 1 || h < 1 || w > 16383 || h > 16383
+            raise ValidationError.new("WebP dimensions must be between 1 and 16383 pixels, got #{w}x#{h}")
+          end
+          is_lossless = lossless.nil? ? (q >= 100) : lossless
+          rgba = Bytes.new(Binary.checked_byte_size(w, h, 4))
+          Binary.encode_rgba8(image, rgba, image.color_space.srgb?)
+          if encoded = enc.call(rgba, w, h, q, is_lossless)
+            unless encoded.empty?
+              io.write(encoded)
+              return
+            end
+          end
+        end
 
         case lossless
         when true
@@ -63,6 +101,16 @@ module Luster
       def self.decode(bytes : Bytes, color_space : ColorSpace) : Image
         if bytes.size < 20 || bytes[0, 4] != "RIFF".to_slice || bytes[8, 4] != "WEBP".to_slice
           raise FormatError.new("Invalid WebP signature")
+        end
+
+        if dec = @@native_decoder
+          if decoded = dec.call(bytes)
+            rgba, w, h = decoded
+            expected = w.to_i64 * h.to_i64 * 4_i64
+            if w > 0 && h > 0 && rgba.size.to_i64 == expected
+              return Codec.image_from_rgba8(rgba, w, h, color_space)
+            end
+          end
         end
 
         chunk = bytes[12, 4]

@@ -159,11 +159,150 @@ module Luster
   module Codec
     PNG_MAGIC = "\x89PNG\r\n\x1a\n".to_slice
 
+    alias NativeRGBA8Decoder = Proc(Bytes, {Bytes, Int32, Int32}?)
+    @@native_rgba8_decoder : NativeRGBA8Decoder? = nil
+
+    def self.native_rgba8_decoder : NativeRGBA8Decoder?
+      @@native_rgba8_decoder
+    end
+
+    def self.native_rgba8_decoder=(decoder : NativeRGBA8Decoder?) : NativeRGBA8Decoder?
+      @@native_rgba8_decoder = decoder
+    end
+
+    def self.try_decode_native_rgba8(bytes : Bytes, fmt : Format) : {Bytes, Int32, Int32}?
+      dec = @@native_rgba8_decoder
+      return unless dec
+
+      case fmt
+      when Format::PNG
+        # Preserve 16-bit PNG fidelity by routing >8-bit PNGs to CrImageAdapter.
+        return unless bytes.size >= 25 && bytes[0, 8] == PNG_MAGIC && bytes[24] <= 8_u8
+      when Format::JPEG
+        # Supported directly by native RGBA8 decoder.
+      else
+        return
+      end
+
+      decoded = dec.call(bytes)
+      return unless decoded
+      rgba, w, h = decoded
+      return unless w > 0 && h > 0 && rgba.size.to_i64 == w.to_i64 * h.to_i64 * 4_i64
+      {rgba, w, h}
+    end
+
+    def self.image_from_rgba8(rgba : Bytes, w : Int32, h : Int32, color_space : ColorSpace) : Image
+      total_floats = Binary.checked_byte_size(w, h, 4)
+      pixels = Slice(Float32).new(total_floats, 0.0_f32)
+      srgb = color_space.srgb?
+      rgb_lut = ColorSpace.u8_to_f32_lut(srgb)
+      alpha_lut = ColorSpace.u8_to_f32_lut(false)
+
+      src_ptr = rgba.to_unsafe
+      dst_ptr = pixels.to_unsafe
+      rgb_ptr = rgb_lut.to_unsafe
+      alpha_ptr = alpha_lut.to_unsafe
+      count = w * h
+
+      i = 0
+      while i < count
+        base = i * 4
+        dst_ptr[base] = rgb_ptr[src_ptr[base].to_i32]
+        dst_ptr[base + 1] = rgb_ptr[src_ptr[base + 1].to_i32]
+        dst_ptr[base + 2] = rgb_ptr[src_ptr[base + 2].to_i32]
+        dst_ptr[base + 3] = alpha_ptr[src_ptr[base + 3].to_i32]
+        i += 1
+      end
+
+      Image.new(w, h, color_space, pixels)
+    end
+
+    def self.extract_channel_from_rgba8(
+      rgba : Bytes,
+      w : Int32,
+      h : Int32,
+      selector : Transforms::Pack::ChannelSelector,
+      color_space : ColorSpace,
+    ) : Slice(Float32)
+      total = Binary.checked_byte_size(w, h, 1)
+      buf = Slice(Float32).new(total, 0.0_f32)
+      extract_rgba8_channel_strided(rgba, buf, 0, 1, selector, false, color_space)
+      buf
+    end
+
+    def self.extract_channel_from_rgba8_into(
+      rgba : Bytes,
+      dst_pix : Slice(Float32),
+      dst_offset : Int32,
+      selector : Transforms::Pack::ChannelSelector,
+      invert : Bool,
+      color_space : ColorSpace,
+    ) : Nil
+      extract_rgba8_channel_strided(rgba, dst_pix, dst_offset, 4, selector, invert, color_space)
+    end
+
+    private def self.extract_rgba8_channel_strided(
+      rgba : Bytes,
+      dst : Slice(Float32),
+      dst_offset : Int32,
+      dst_stride : Int32,
+      selector : Transforms::Pack::ChannelSelector,
+      invert : Bool,
+      color_space : ColorSpace,
+    ) : Nil
+      count = rgba.size // 4
+      srgb = color_space.srgb?
+      lut = selector.a? ? ColorSpace.u8_to_f32_lut(false) : ColorSpace.u8_to_f32_lut(srgb)
+      src_ptr = rgba.to_unsafe
+      dst_ptr = dst.to_unsafe
+      lut_ptr = lut.to_unsafe
+
+      i = 0
+      case selector
+      in Transforms::Pack::ChannelSelector::R
+        while i < count
+          v = lut_ptr[src_ptr[i * 4].to_i32]
+          dst_ptr[i * dst_stride + dst_offset] = invert ? (1.0_f32 - v) : v
+          i += 1
+        end
+      in Transforms::Pack::ChannelSelector::G
+        while i < count
+          v = lut_ptr[src_ptr[i * 4 + 1].to_i32]
+          dst_ptr[i * dst_stride + dst_offset] = invert ? (1.0_f32 - v) : v
+          i += 1
+        end
+      in Transforms::Pack::ChannelSelector::B
+        while i < count
+          v = lut_ptr[src_ptr[i * 4 + 2].to_i32]
+          dst_ptr[i * dst_stride + dst_offset] = invert ? (1.0_f32 - v) : v
+          i += 1
+        end
+      in Transforms::Pack::ChannelSelector::A
+        while i < count
+          v = lut_ptr[src_ptr[i * 4 + 3].to_i32]
+          dst_ptr[i * dst_stride + dst_offset] = invert ? (1.0_f32 - v) : v
+          i += 1
+        end
+      in Transforms::Pack::ChannelSelector::Luma
+        while i < count
+          base = i * 4
+          v = ColorSpace.luma(
+            lut_ptr[src_ptr[base].to_i32],
+            lut_ptr[src_ptr[base + 1].to_i32],
+            lut_ptr[src_ptr[base + 2].to_i32]
+          )
+          dst_ptr[i * dst_stride + dst_offset] = invert ? (1.0_f32 - v) : v
+          i += 1
+        end
+      end
+    end
+
     def self.decode(bytes : Bytes, color_space : ColorSpace? = nil, format : Format? = nil, filename : String? = nil) : Image
       fmt = format || Format.detect(bytes, filename)
+      cs = color_space || ColorSpace::SRGB
       case fmt
       in Format::TGA
-        TGA.decode(bytes, color_space || ColorSpace::SRGB)
+        TGA.decode(bytes, cs)
       in Format::HDR
         HDR.decode(bytes, color_space || ColorSpace::HDR)
       in Format::KTX2
@@ -173,9 +312,13 @@ module Luster
         container = DDS.decode(bytes, color_space)
         container.mip_levels[0][0]
       in Format::PNG, Format::JPEG
-        CrImageAdapter.decode(bytes, fmt, color_space || ColorSpace::SRGB)
+        if decoded = try_decode_native_rgba8(bytes, fmt)
+          rgba, w, h = decoded
+          return image_from_rgba8(rgba, w, h, cs)
+        end
+        CrImageAdapter.decode(bytes, fmt, cs)
       in Format::WebP
-        WebP.decode(bytes, color_space || ColorSpace::SRGB)
+        WebP.decode(bytes, cs)
       end
     end
 
@@ -188,6 +331,10 @@ module Luster
     ) : {Int32, Int32, Slice(Float32)}
       fmt = format || Format.detect(bytes, filename)
       if fmt.png? || fmt.jpeg?
+        if decoded = try_decode_native_rgba8(bytes, fmt)
+          rgba, w, h = decoded
+          return {w, h, extract_channel_from_rgba8(rgba, w, h, selector, color_space)}
+        end
         cr_img = CrImageAdapter.decode_raw(bytes, fmt)
         return CrImageAdapter.extract_channel(cr_img, selector, color_space)
       end

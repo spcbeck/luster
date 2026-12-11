@@ -28,7 +28,7 @@ require "./luster/pbr/manifest"
 
 # Pure-Crystal PBR & game texture pipeline library and CLI.
 module Luster
-  VERSION = "0.9.0"
+  VERSION = "0.10.0"
 
   # Decodes raw image bytes into a linear-light `Luster::Image`.
   def self.decode(bytes : Bytes, color_space : ColorSpace? = nil, format : Format? = nil, filename : String? = nil) : Image

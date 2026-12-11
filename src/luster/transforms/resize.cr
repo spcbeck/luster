@@ -108,7 +108,7 @@ module Luster
         bleed : Bool = false,
         bleed_radius : Int32 = 8,
       ) : Image
-        src = bleed ? Bleed.call(image, radius: bleed_radius) : image
+        src = bleed ? Bleed.call(image, radius: bleed_radius, copy_if_opaque: false) : image
         dst_w, dst_h = resolve_dimensions(src.width, src.height, width, height, max_size)
         out_cs = normal_map ? ColorSpace::Linear : src.color_space
 

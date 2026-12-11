@@ -324,105 +324,20 @@ module Luster
           warnings << "Ignoring ktx2_mode '#{options.ktx2_mode.try(&.label)}' for '#{set.name}' (format is '#{options.format.label}', expected ktx2)"
         end
 
-        albedo_out : String? = nil
-        orm_out : String? = nil
-        normal_out : String? = nil
-        emissive_out : String? = nil
+        albedo_out = cook_albedo_slot(set, options, ext)
+        outputs << albedo_out if albedo_out
 
-        if albedo_path = set[Slot::Albedo]
-          img = Luster.read(albedo_path, color_space: ColorSpace::SRGB)
-          processed = Transforms::Resize.call(
-            img,
-            max_size: options.effective_max_size(Slot::Albedo),
-            filter: options.filter,
-            bleed: options.bleed?,
-            bleed_radius: options.bleed_radius
-          )
-          out_path = if set.preserve_filename? && set.slots.size == 1
-                       File.join(options.output_dir, "#{set.name}#{ext}")
-                     else
-                       File.join(options.output_dir, "#{set.name}_albedo#{ext}")
-                     end
-          write_cooked_texture(out_path, processed, options)
-          albedo_out = out_path
-          outputs << out_path
-        end
+        orm_out = cook_orm_slot(set, options, ext, warnings)
+        outputs << orm_out if orm_out
 
-        if set.has_orm_inputs?
-          orm_cap = options.effective_max_size(Slot::ORM)
-          orm_img = if existing_orm = set[Slot::ORM]
-                      if set[Slot::AO] || set[Slot::Roughness] || set[Slot::Glossiness] || set[Slot::Metallic]
-                        warnings << "Set '#{set.name}' has both an ORM map and individual AO/Roughness/Metallic maps; repacking from individual maps"
-                        pack_orm_from_set(set, options, warnings, orm_cap)
-                      else
-                        raw_orm = Luster.read(existing_orm, color_space: ColorSpace::Linear)
-                        Transforms::Resize.call(raw_orm, max_size: orm_cap, filter: options.filter)
-                      end
-                    else
-                      pack_orm_from_set(set, options, warnings, orm_cap)
-                    end
-          out_path = if set.preserve_filename? && set.slots.size == 1
-                       File.join(options.output_dir, "#{set.name}#{ext}")
-                     else
-                       File.join(options.output_dir, "#{set.name}_orm#{ext}")
-                     end
-          write_cooked_texture(out_path, orm_img, options, is_data: true)
-          orm_out = out_path
-          outputs << out_path
-        end
+        normal_out = cook_normal_slot(set, options, ext, set_out_dir, already_cooked_shared)
+        outputs << normal_out if normal_out
 
-        if has_normal_input?(set)
-          is_shared_normal = set.shared_slot?(Slot::NormalGL) || set.shared_slot?(Slot::NormalDX)
-          out_path = if is_shared_normal
-                       File.join(set_out_dir, "normal#{ext}")
-                     elsif set.preserve_filename? && set.slots.size == 1
-                       File.join(options.output_dir, "#{set.name}#{ext}")
-                     else
-                       File.join(options.output_dir, "#{set.name}_normal#{ext}")
-                     end
-          if is_shared_normal && already_cooked_shared && already_cooked_shared.includes?(out_path)
-            normal_out = out_path
-            outputs << out_path
-          elsif normal_img = build_normal(set, options)
-            write_cooked_texture(out_path, normal_img, options, normal_map: true, is_data: true, atomic: is_shared_normal)
-            normal_out = out_path
-            outputs << out_path
-          end
-        end
+        emissive_out = cook_emissive_slot(set, options, ext)
+        outputs << emissive_out if emissive_out
 
-        if emissive_path = set[Slot::Emissive]
-          emissive_cs = Format.from_extension?(emissive_path) == Format::HDR ? ColorSpace::HDR : ColorSpace::SRGB
-          img = Luster.read(emissive_path, color_space: emissive_cs)
-          processed = Transforms::Resize.call(
-            img,
-            max_size: options.effective_max_size(Slot::Emissive),
-            filter: options.filter
-          )
-          out_path = if set.preserve_filename? && set.slots.size == 1
-                       File.join(options.output_dir, "#{set.name}#{ext}")
-                     else
-                       File.join(options.output_dir, "#{set.name}_emissive#{ext}")
-                     end
-          write_cooked_texture(out_path, processed, options)
-          emissive_out = out_path
-          outputs << out_path
-        end
-
-        if data_path = set[Slot::Data]
-          data_cs = Format.from_extension?(data_path) == Format::HDR ? ColorSpace::HDR : ColorSpace::Linear
-          img = Luster.read(data_path, color_space: data_cs)
-          processed = Transforms::Resize.call(
-            img,
-            max_size: options.effective_max_size(Slot::Data),
-            filter: options.filter
-          )
-          out_path = if set.preserve_filename?
-                       File.join(options.output_dir, "#{set.name}#{ext}")
-                     else
-                       File.join(options.output_dir, "#{set.name}_data#{ext}")
-                     end
-          write_cooked_texture(out_path, processed, options, is_data: true)
-          outputs << out_path
+        if data_out = cook_data_slot(set, options, ext)
+          outputs << data_out
         end
 
         has_material_textures = !(albedo_out.nil? && orm_out.nil? && normal_out.nil? && emissive_out.nil?)
@@ -444,6 +359,119 @@ module Luster
         end
 
         CookResult.new(set.name, outputs, warnings, skipped: false)
+      end
+
+      private def self.cook_albedo_slot(set : Set, options : CookOptions, ext : String) : String?
+        albedo_path = set[Slot::Albedo]
+        return unless albedo_path
+
+        img = Luster.read(albedo_path, color_space: ColorSpace::SRGB)
+        processed = Transforms::Resize.call(
+          img,
+          max_size: options.effective_max_size(Slot::Albedo),
+          filter: options.filter,
+          bleed: options.bleed?,
+          bleed_radius: options.bleed_radius
+        )
+        out_path = if set.preserve_filename? && set.slots.size == 1
+                     File.join(options.output_dir, "#{set.name}#{ext}")
+                   else
+                     File.join(options.output_dir, "#{set.name}_albedo#{ext}")
+                   end
+        write_cooked_texture(out_path, processed, options)
+        out_path
+      end
+
+      private def self.cook_orm_slot(set : Set, options : CookOptions, ext : String, warnings : Array(String)) : String?
+        return unless set.has_orm_inputs?
+
+        orm_cap = options.effective_max_size(Slot::ORM)
+        orm_img = if existing_orm = set[Slot::ORM]
+                    if set[Slot::AO] || set[Slot::Roughness] || set[Slot::Glossiness] || set[Slot::Metallic]
+                      warnings << "Set '#{set.name}' has both an ORM map and individual AO/Roughness/Metallic maps; repacking from individual maps"
+                      pack_orm_from_set(set, options, warnings, orm_cap)
+                    else
+                      raw_orm = Luster.read(existing_orm, color_space: ColorSpace::Linear)
+                      Transforms::Resize.call(raw_orm, max_size: orm_cap, filter: options.filter)
+                    end
+                  else
+                    pack_orm_from_set(set, options, warnings, orm_cap)
+                  end
+        out_path = if set.preserve_filename? && set.slots.size == 1
+                     File.join(options.output_dir, "#{set.name}#{ext}")
+                   else
+                     File.join(options.output_dir, "#{set.name}_orm#{ext}")
+                   end
+        write_cooked_texture(out_path, orm_img, options, is_data: true)
+        out_path
+      end
+
+      private def self.cook_normal_slot(
+        set : Set,
+        options : CookOptions,
+        ext : String,
+        set_out_dir : String,
+        already_cooked_shared : ::Set(String)?,
+      ) : String?
+        return unless has_normal_input?(set)
+
+        is_shared_normal = set.shared_slot?(Slot::NormalGL) || set.shared_slot?(Slot::NormalDX)
+        out_path = if is_shared_normal
+                     File.join(set_out_dir, "normal#{ext}")
+                   elsif set.preserve_filename? && set.slots.size == 1
+                     File.join(options.output_dir, "#{set.name}#{ext}")
+                   else
+                     File.join(options.output_dir, "#{set.name}_normal#{ext}")
+                   end
+        if is_shared_normal && already_cooked_shared && already_cooked_shared.includes?(out_path)
+          return out_path
+        end
+
+        if normal_img = build_normal(set, options)
+          write_cooked_texture(out_path, normal_img, options, normal_map: true, is_data: true, atomic: is_shared_normal)
+          return out_path
+        end
+        nil
+      end
+
+      private def self.cook_emissive_slot(set : Set, options : CookOptions, ext : String) : String?
+        emissive_path = set[Slot::Emissive]
+        return unless emissive_path
+
+        emissive_cs = Format.from_extension?(emissive_path) == Format::HDR ? ColorSpace::HDR : ColorSpace::SRGB
+        img = Luster.read(emissive_path, color_space: emissive_cs)
+        processed = Transforms::Resize.call(
+          img,
+          max_size: options.effective_max_size(Slot::Emissive),
+          filter: options.filter
+        )
+        out_path = if set.preserve_filename? && set.slots.size == 1
+                     File.join(options.output_dir, "#{set.name}#{ext}")
+                   else
+                     File.join(options.output_dir, "#{set.name}_emissive#{ext}")
+                   end
+        write_cooked_texture(out_path, processed, options)
+        out_path
+      end
+
+      private def self.cook_data_slot(set : Set, options : CookOptions, ext : String) : String?
+        data_path = set[Slot::Data]
+        return unless data_path
+
+        data_cs = Format.from_extension?(data_path) == Format::HDR ? ColorSpace::HDR : ColorSpace::Linear
+        img = Luster.read(data_path, color_space: data_cs)
+        processed = Transforms::Resize.call(
+          img,
+          max_size: options.effective_max_size(Slot::Data),
+          filter: options.filter
+        )
+        out_path = if set.preserve_filename?
+                     File.join(options.output_dir, "#{set.name}#{ext}")
+                   else
+                     File.join(options.output_dir, "#{set.name}_data#{ext}")
+                   end
+        write_cooked_texture(out_path, processed, options, is_data: true)
+        out_path
       end
 
       def self.has_normal_input?(set : Set) : Bool

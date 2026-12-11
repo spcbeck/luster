@@ -396,6 +396,22 @@ module Luster
         total = target_w * target_h
 
         if fmt.png? || fmt.jpeg?
+          if decoded = Codec.try_decode_native_rgba8(bytes, fmt)
+            rgba, sw, sh = decoded
+            if sw == target_w && sh == target_h
+              entries.each do |(ch_offset, spec, _)|
+                Codec.extract_channel_from_rgba8_into(rgba, pix, ch_offset, spec.selector, spec.invert?, ColorSpace::Linear)
+              end
+            else
+              entries.each do |(ch_offset, spec, _)|
+                chan = Codec.extract_channel_from_rgba8(rgba, sw, sh, spec.selector, ColorSpace::Linear)
+                resized = Resize.resample_channel(chan, sw, sh, target_w, target_h, filter)
+                write_scalar_channel(pix, ch_offset, resized, total, spec.invert?)
+              end
+            end
+            return
+          end
+
           cr_img = Codec::CrImageAdapter.decode_raw(bytes, fmt)
           bounds = cr_img.bounds
           if bounds.width == target_w && bounds.height == target_h

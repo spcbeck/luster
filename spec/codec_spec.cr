@@ -826,4 +826,54 @@ describe Luster::Codec do
       a16.should be_close(ea16, 1e-4_f32)
     end
   end
+
+  it "routes 8-bit PNG/WebP through optional native hooks and bypasses native_rgba8_decoder for 16-bit PNGs" do
+    img8 = Luster::Image.solid(4, 4, 0.5_f32, 0.25_f32, 0.75_f32, 0.8_f32, color_space: Luster::ColorSpace::SRGB)
+    png8_bytes = Luster.encode(img8, format: Luster::Format::PNG, bit_depth: 8)
+    png16_bytes = Luster.encode(img8, format: Luster::Format::PNG, bit_depth: 16)
+    webp_bytes = Luster.encode(img8, format: Luster::Format::WebP, lossless: true)
+
+    rgba_calls = 0
+    webp_enc_calls = 0
+    webp_dec_calls = 0
+
+    prev_rgba = Luster::Codec.native_rgba8_decoder
+    prev_wenc = Luster::Codec::WebP.native_encoder
+    prev_wdec = Luster::Codec::WebP.native_decoder
+    begin
+      Luster::Codec.native_rgba8_decoder = ->(_bytes : Bytes) : {Bytes, Int32, Int32}? do
+        rgba_calls += 1
+        {Bytes.new(4 * 4 * 4, 128_u8), 4, 4}
+      end
+      Luster::Codec::WebP.native_encoder = ->(_rgba : Bytes, _w : Int32, _h : Int32, _q : Int32, _ll : Bool) : Bytes? do
+        webp_enc_calls += 1
+        webp_bytes
+      end
+      Luster::Codec::WebP.native_decoder = ->(_bytes : Bytes) : {Bytes, Int32, Int32}? do
+        webp_dec_calls += 1
+        {Bytes.new(4 * 4 * 4, 64_u8), 4, 4}
+      end
+
+      dec8 = Luster.decode(png8_bytes, color_space: Luster::ColorSpace::Linear)
+      rgba_calls.should eq(1)
+      dec8.pixel(0, 0)[0].should be_close(128.0_f32 / 255.0_f32, 1e-5_f32)
+
+      # 16-bit PNG must bypass native_rgba8_decoder and decode accurately via CrImageAdapter.
+      dec16 = Luster.decode(png16_bytes, color_space: Luster::ColorSpace::SRGB)
+      rgba_calls.should eq(1)
+      dec16.pixel(0, 0)[0].should be_close(0.5_f32, 1e-3_f32)
+
+      enc_webp = Luster.encode(img8, format: Luster::Format::WebP, quality: 85)
+      webp_enc_calls.should eq(1)
+      enc_webp.should eq(webp_bytes)
+
+      dec_webp = Luster.decode(webp_bytes, color_space: Luster::ColorSpace::Linear)
+      webp_dec_calls.should eq(1)
+      dec_webp.pixel(0, 0)[0].should be_close(64.0_f32 / 255.0_f32, 1e-5_f32)
+    ensure
+      Luster::Codec.native_rgba8_decoder = prev_rgba
+      Luster::Codec::WebP.native_encoder = prev_wenc
+      Luster::Codec::WebP.native_decoder = prev_wdec
+    end
+  end
 end

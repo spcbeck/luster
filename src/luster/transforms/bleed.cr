@@ -7,21 +7,33 @@ module Luster
       private FILLED   = 1_u8
       private QUEUED   = 2_u8
 
-      def self.call(image : Image, radius : Int32 = 8, alpha_threshold : Float32 = 0.0_f32) : Image
+      def self.call(image : Image, radius : Int32 = 8, alpha_threshold : Float32 = 0.0_f32, copy_if_opaque : Bool = true) : Image
         raise ValidationError.new("Bleed radius must be >= 0 (got #{radius})") if radius < 0
 
         w = image.width
         h = image.height
         total = w * h
 
-        result = image.clone
-        return result if radius == 0
+        return (copy_if_opaque ? image.clone : image) if radius == 0
 
+        src_pix = image.pixels
+        has_transparent = false
+        i = 0
+        while i < total
+          if src_pix[i * 4 + 3] <= alpha_threshold
+            has_transparent = true
+            break
+          end
+          i += 1
+        end
+        return (copy_if_opaque ? image.clone : image) unless has_transparent
+
+        result = image.clone
         pix = result.pixels
         state = Bytes.new(total, UNFILLED)
 
-        total.times do |i|
-          state[i] = FILLED if pix[i * 4 + 3] > alpha_threshold
+        total.times do |j|
+          state[j] = FILLED if pix[j * 4 + 3] > alpha_threshold
         end
 
         frontier = [] of Int32

@@ -57,6 +57,8 @@ describe Luster::Transforms::Bleed do
     # Fully opaque & fully transparent images are handled cleanly
     opaque = Luster::Image.solid(4, 4, 0.5_f32, 0.4_f32, 0.3_f32, 1.0_f32)
     Luster::Transforms::Bleed.call(opaque, radius: 8).pixel(2, 2).should eq({0.5_f32, 0.4_f32, 0.3_f32, 1.0_f32})
+    Luster::Transforms::Bleed.call(opaque, radius: 8, copy_if_opaque: true).same?(opaque).should be_false
+    Luster::Transforms::Bleed.call(opaque, radius: 8, copy_if_opaque: false).same?(opaque).should be_true
 
     empty = Luster::Image.solid(4, 4, 0.0_f32, 0.0_f32, 0.0_f32, 0.0_f32)
     Luster::Transforms::Bleed.call(empty, radius: 8).pixel(2, 2).should eq({0.0_f32, 0.0_f32, 0.0_f32, 0.0_f32})
