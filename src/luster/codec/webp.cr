@@ -94,7 +94,7 @@ module Luster
 
         chunk = bytes[12, 4]
         has_alpha = false
-        lossless = false
+        lossless : Bool
 
         if chunk == "VP8 ".to_slice
           if bytes.size < 30 || bytes[23] != 0x9D_u8 || bytes[24] != 0x01_u8 || bytes[25] != 0x2A_u8
