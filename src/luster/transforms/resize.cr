@@ -138,6 +138,39 @@ module Luster
         normal_map ? Normal.renormalize!(result) : result
       end
 
+      def self.resample_channel(
+        src : Slice(Float32),
+        src_w : Int32,
+        src_h : Int32,
+        dst_w : Int32,
+        dst_h : Int32,
+        filter : Filter = Filter::Lanczos,
+      ) : Slice(Float32)
+        if dst_w == src_w && dst_h == src_h
+          copy = Slice(Float32).new(src.size, 0.0_f32)
+          src.copy_to(copy)
+          return copy
+        end
+
+        temp = if dst_w == src_w
+                 src
+               else
+                 resample_channel_horizontal(src, src_w, src_h, dst_w, filter)
+               end
+
+        if dst_h == src_h
+          if temp.same?(src)
+            copy = Slice(Float32).new(src.size, 0.0_f32)
+            src.copy_to(copy)
+            copy
+          else
+            temp
+          end
+        else
+          resample_channel_vertical(temp, dst_w, src_h, dst_h, filter)
+        end
+      end
+
       private struct KernelTap
         getter indices : Slice(Int32)
         getter weights : Slice(Float64)
@@ -193,38 +226,47 @@ module Luster
       private def self.resample_horizontal(src : Slice(Float32), src_w : Int32, h : Int32, dst_w : Int32, filter : Filter, hdr : Bool) : Slice(Float32)
         taps = build_taps(src_w, dst_w, filter)
         out = Slice(Float32).new(dst_w * h * 4, 0.0_f32)
+        src_ptr = src.to_unsafe
+        out_ptr = out.to_unsafe
+        min_rows = (src_w.to_i64 * h.to_i64 >= 262_144_i64 || dst_w.to_i64 * h.to_i64 >= 262_144_i64) ? 64 : Int32::MAX
 
-        h.times do |y|
-          src_row = y * src_w * 4
-          dst_row = y * dst_w * 4
+        Parallel.each_row_chunk(h, min_rows: min_rows) do |y_start, y_end|
+          y = y_start
+          while y < y_end
+            src_row = y * src_w * 4
+            dst_row = y * dst_w * 4
 
-          dst_w.times do |dx|
-            tap = taps[dx]
-            tap_indices = tap.indices
-            tap_weights = tap.weights
-            tap_count = tap_indices.size
+            dx = 0
+            while dx < dst_w
+              tap = taps.unsafe_fetch(dx)
+              tap_indices = tap.indices
+              tap_weights = tap.weights
+              tap_count = tap_indices.size
 
-            r = 0.0
-            g = 0.0
-            b = 0.0
-            a = 0.0
+              r = 0.0
+              g = 0.0
+              b = 0.0
+              a = 0.0
 
-            tap_idx = 0
-            while tap_idx < tap_count
-              w = tap_weights.unsafe_fetch(tap_idx)
-              s_idx = src_row + tap_indices.unsafe_fetch(tap_idx) * 4
-              r += src[s_idx].to_f64 * w
-              g += src[s_idx + 1].to_f64 * w
-              b += src[s_idx + 2].to_f64 * w
-              a += src[s_idx + 3].to_f64 * w
-              tap_idx += 1
+              tap_idx = 0
+              while tap_idx < tap_count
+                w = tap_weights.unsafe_fetch(tap_idx)
+                s_idx = src_row + tap_indices.unsafe_fetch(tap_idx) * 4
+                r += src_ptr[s_idx].to_f64 * w
+                g += src_ptr[s_idx + 1].to_f64 * w
+                b += src_ptr[s_idx + 2].to_f64 * w
+                a += src_ptr[s_idx + 3].to_f64 * w
+                tap_idx += 1
+              end
+
+              d_idx = dst_row + dx * 4
+              out_ptr[d_idx] = (hdr ? (r < 0.0 ? 0.0 : r) : r.clamp(0.0, 1.0)).to_f32
+              out_ptr[d_idx + 1] = (hdr ? (g < 0.0 ? 0.0 : g) : g.clamp(0.0, 1.0)).to_f32
+              out_ptr[d_idx + 2] = (hdr ? (b < 0.0 ? 0.0 : b) : b.clamp(0.0, 1.0)).to_f32
+              out_ptr[d_idx + 3] = a.clamp(0.0, 1.0).to_f32
+              dx += 1
             end
-
-            d_idx = dst_row + dx * 4
-            out[d_idx] = (hdr ? (r < 0.0 ? 0.0 : r) : r.clamp(0.0, 1.0)).to_f32
-            out[d_idx + 1] = (hdr ? (g < 0.0 ? 0.0 : g) : g.clamp(0.0, 1.0)).to_f32
-            out[d_idx + 2] = (hdr ? (b < 0.0 ? 0.0 : b) : b.clamp(0.0, 1.0)).to_f32
-            out[d_idx + 3] = a.clamp(0.0, 1.0).to_f32
+            y += 1
           end
         end
 
@@ -235,42 +277,128 @@ module Luster
         taps = build_taps(src_h, dst_h, filter)
         out = Slice(Float32).new(w * dst_h * 4, 0.0_f32)
         row_floats = w * 4
-        row_acc = Slice(Float64).new(row_floats, 0.0)
+        src_ptr = src.to_unsafe
+        out_ptr = out.to_unsafe
+        min_rows = (w.to_i64 * src_h.to_i64 >= 262_144_i64 || w.to_i64 * dst_h.to_i64 >= 262_144_i64) ? 64 : Int32::MAX
 
-        dst_h.times do |dy|
-          row_acc.fill(0.0)
-          tap = taps[dy]
-          tap_indices = tap.indices
-          tap_weights = tap.weights
-          tap_count = tap_indices.size
+        Parallel.each_row_chunk(dst_h, min_rows: min_rows) do |y_start, y_end|
+          row_acc = Slice(Float64).new(row_floats, 0.0)
+          acc_ptr = row_acc.to_unsafe
+          dy = y_start
+          while dy < y_end
+            row_acc.fill(0.0)
+            tap = taps.unsafe_fetch(dy)
+            tap_indices = tap.indices
+            tap_weights = tap.weights
+            tap_count = tap_indices.size
 
-          tap_idx = 0
-          while tap_idx < tap_count
-            src_row = tap_indices.unsafe_fetch(tap_idx) * row_floats
-            weight = tap_weights.unsafe_fetch(tap_idx)
-            k = 0
-            while k < row_floats
-              row_acc[k] += src[src_row + k].to_f64 * weight
-              k += 1
+            tap_idx = 0
+            while tap_idx < tap_count
+              src_row = tap_indices.unsafe_fetch(tap_idx) * row_floats
+              weight = tap_weights.unsafe_fetch(tap_idx)
+              k = 0
+              while k < row_floats
+                acc_ptr[k] += src_ptr[src_row + k].to_f64 * weight
+                k += 1
+              end
+              tap_idx += 1
             end
-            tap_idx += 1
+
+            dst_row = dy * row_floats
+            x = 0
+            while x < w
+              off = x * 4
+              r = acc_ptr[off]
+              g = acc_ptr[off + 1]
+              b = acc_ptr[off + 2]
+              a = acc_ptr[off + 3]
+
+              d_idx = dst_row + off
+              out_ptr[d_idx] = (hdr ? (r < 0.0 ? 0.0 : r) : r.clamp(0.0, 1.0)).to_f32
+              out_ptr[d_idx + 1] = (hdr ? (g < 0.0 ? 0.0 : g) : g.clamp(0.0, 1.0)).to_f32
+              out_ptr[d_idx + 2] = (hdr ? (b < 0.0 ? 0.0 : b) : b.clamp(0.0, 1.0)).to_f32
+              out_ptr[d_idx + 3] = a.clamp(0.0, 1.0).to_f32
+              x += 1
+            end
+            dy += 1
           end
+        end
 
-          dst_row = dy * row_floats
-          x = 0
-          while x < w
-            off = x * 4
-            r = row_acc.unsafe_fetch(off)
-            g = row_acc.unsafe_fetch(off + 1)
-            b = row_acc.unsafe_fetch(off + 2)
-            a = row_acc.unsafe_fetch(off + 3)
+        out
+      end
 
-            d_idx = dst_row + off
-            out[d_idx] = (hdr ? (r < 0.0 ? 0.0 : r) : r.clamp(0.0, 1.0)).to_f32
-            out[d_idx + 1] = (hdr ? (g < 0.0 ? 0.0 : g) : g.clamp(0.0, 1.0)).to_f32
-            out[d_idx + 2] = (hdr ? (b < 0.0 ? 0.0 : b) : b.clamp(0.0, 1.0)).to_f32
-            out[d_idx + 3] = a.clamp(0.0, 1.0).to_f32
-            x += 1
+      private def self.resample_channel_horizontal(src : Slice(Float32), src_w : Int32, h : Int32, dst_w : Int32, filter : Filter) : Slice(Float32)
+        taps = build_taps(src_w, dst_w, filter)
+        out = Slice(Float32).new(dst_w * h, 0.0_f32)
+        src_ptr = src.to_unsafe
+        out_ptr = out.to_unsafe
+        min_rows = (src_w.to_i64 * h.to_i64 >= 262_144_i64 || dst_w.to_i64 * h.to_i64 >= 262_144_i64) ? 64 : Int32::MAX
+
+        Parallel.each_row_chunk(h, min_rows: min_rows) do |y_start, y_end|
+          y = y_start
+          while y < y_end
+            src_row = y * src_w
+            dst_row = y * dst_w
+            dx = 0
+            while dx < dst_w
+              tap = taps.unsafe_fetch(dx)
+              tap_indices = tap.indices
+              tap_weights = tap.weights
+              tap_count = tap_indices.size
+
+              sum = 0.0
+              tap_idx = 0
+              while tap_idx < tap_count
+                sum += src_ptr[src_row + tap_indices.unsafe_fetch(tap_idx)].to_f64 * tap_weights.unsafe_fetch(tap_idx)
+                tap_idx += 1
+              end
+              out_ptr[dst_row + dx] = sum.clamp(0.0, 1.0).to_f32
+              dx += 1
+            end
+            y += 1
+          end
+        end
+
+        out
+      end
+
+      private def self.resample_channel_vertical(src : Slice(Float32), w : Int32, src_h : Int32, dst_h : Int32, filter : Filter) : Slice(Float32)
+        taps = build_taps(src_h, dst_h, filter)
+        out = Slice(Float32).new(w * dst_h, 0.0_f32)
+        src_ptr = src.to_unsafe
+        out_ptr = out.to_unsafe
+        min_rows = (w.to_i64 * src_h.to_i64 >= 262_144_i64 || w.to_i64 * dst_h.to_i64 >= 262_144_i64) ? 64 : Int32::MAX
+
+        Parallel.each_row_chunk(dst_h, min_rows: min_rows) do |y_start, y_end|
+          row_acc = Slice(Float64).new(w, 0.0)
+          acc_ptr = row_acc.to_unsafe
+          dy = y_start
+          while dy < y_end
+            row_acc.fill(0.0)
+            tap = taps.unsafe_fetch(dy)
+            tap_indices = tap.indices
+            tap_weights = tap.weights
+            tap_count = tap_indices.size
+
+            tap_idx = 0
+            while tap_idx < tap_count
+              src_row = tap_indices.unsafe_fetch(tap_idx) * w
+              weight = tap_weights.unsafe_fetch(tap_idx)
+              x = 0
+              while x < w
+                acc_ptr[x] += src_ptr[src_row + x].to_f64 * weight
+                x += 1
+              end
+              tap_idx += 1
+            end
+
+            dst_row = dy * w
+            x = 0
+            while x < w
+              out_ptr[dst_row + x] = acc_ptr[x].clamp(0.0, 1.0).to_f32
+              x += 1
+            end
+            dy += 1
           end
         end
 

@@ -512,4 +512,62 @@ describe "PBR detection, Godot 4 emitters, import auditor, and manifest cooking"
       res.warnings.any?(&.includes?("supercompression")).should be_true
     end
   end
+
+  it "respects png_compression manifest/CLI setting and invalidates cook cache when changed" do
+    SpecFixtures.with_temp_dir do |dir|
+      raw_dir = File.join(dir, "raw")
+      out_dir = File.join(dir, "out")
+      Dir.mkdir_p(raw_dir)
+      img = Luster::Image.new(32, 32, Luster::ColorSpace::SRGB)
+      32.times do |y|
+        32.times do |x|
+          img.set_pixel(x, y, x.to_f32 / 31.0_f32, y.to_f32 / 31.0_f32, 0.4_f32, 1.0_f32)
+        end
+      end
+      Luster.write(File.join(raw_dir, "crate_albedo.png"), img)
+
+      stdout = IO::Memory.new
+      stderr = IO::Memory.new
+      code1 = Luster::CLI.run(["cook", raw_dir, "-o", out_dir, "--no-material", "--png-compression", "none"], stdout, stderr)
+      code1.should eq(0)
+      none_size = File.size(File.join(out_dir, "crate_albedo.png"))
+
+      # Cache hit with same compression preset
+      stdout2 = IO::Memory.new
+      code2 = Luster::CLI.run(["cook", raw_dir, "-o", out_dir, "--no-material", "--png-compression", "none"], stdout2, stderr)
+      code2.should eq(0)
+      stdout2.to_s.should contain("SKIP (cached)")
+
+      # Switching compression preset invalidates cache and shrinks output
+      stdout3 = IO::Memory.new
+      code3 = Luster::CLI.run(["cook", raw_dir, "-o", out_dir, "--no-material", "--png-compression", "best"], stdout3, stderr)
+      code3.should eq(0)
+      stdout3.to_s.should contain("COOKED")
+      best_size = File.size(File.join(out_dir, "crate_albedo.png"))
+      best_size.should be < none_size
+    end
+  end
+
+  it "parses ktx2_rdo in manifest and includes it in CookOptions signature" do
+    yaml = <<-YAML
+      version: 1
+      defaults:
+        format: ktx2
+        ktx2_mode: uastc
+        ktx2_rdo: false
+      YAML
+    SpecFixtures.with_temp_dir do |dir|
+      manifest_path = File.join(dir, "luster.yml")
+      File.write(manifest_path, yaml)
+      manifest = Luster::PBR::Manifest.load(manifest_path)
+      opts, _ = manifest.resolve_options_for(File.join(dir, "hull_albedo.png"), Luster::PBR::CookOverrides.new, dir)
+      opts.ktx2_rdo?.should be_false
+      opts.options_signature.should contain("ktx2_rdo=false")
+
+      default_opts = Luster::PBR::CookOptions.new
+      default_opts.ktx2_rdo?.should be_true
+      default_opts.options_signature.should contain("ktx2_rdo=true")
+      opts.options_signature.should_not eq(default_opts.options_signature)
+    end
+  end
 end

@@ -1,5 +1,6 @@
 require "random/secure"
 require "./luster/errors"
+require "./luster/parallel"
 require "./luster/color_space"
 require "./luster/target"
 require "./luster/glob"
@@ -27,7 +28,7 @@ require "./luster/pbr/manifest"
 
 # Pure-Crystal PBR & game texture pipeline library and CLI.
 module Luster
-  VERSION = "0.8.1"
+  VERSION = "0.9.0"
 
   # Decodes raw image bytes into a linear-light `Luster::Image`.
   def self.decode(bytes : Bytes, color_space : ColorSpace? = nil, format : Format? = nil, filename : String? = nil) : Image
@@ -62,8 +63,9 @@ module Luster
     quality : Int32 = 90,
     bit_depth : Int32 = 8,
     lossless : Bool? = nil,
+    png_compression : PngCompression = PngCompression::Default,
   ) : Bytes
-    Codec.encode(image, format, quality, bit_depth, lossless)
+    Codec.encode(image, format, quality, bit_depth, lossless, png_compression)
   end
 
   # Encodes a `Luster::Image` directly to an `IO` stream.
@@ -74,8 +76,9 @@ module Luster
     quality : Int32 = 90,
     bit_depth : Int32 = 8,
     lossless : Bool? = nil,
+    png_compression : PngCompression = PngCompression::Default,
   ) : Nil
-    Codec.encode(image, io, format, quality, bit_depth, lossless)
+    Codec.encode(image, io, format, quality, bit_depth, lossless, png_compression)
   end
 
   # Reads and decodes an image file from disk.
@@ -113,17 +116,18 @@ module Luster
     bit_depth : Int32 = 8,
     lossless : Bool? = nil,
     atomic : Bool = false,
+    png_compression : PngCompression = PngCompression::Default,
   ) : Nil
     fmt = format || Format.from_extension(path)
     if atomic
       atomic_write(path) do |file|
-        Codec.encode(image, file, fmt, quality, bit_depth, lossless)
+        Codec.encode(image, file, fmt, quality, bit_depth, lossless, png_compression)
       end
     else
       dir = File.dirname(path)
       Luster.mkdir_p(dir)
       File.open(path, "wb") do |file|
-        Codec.encode(image, file, fmt, quality, bit_depth, lossless)
+        Codec.encode(image, file, fmt, quality, bit_depth, lossless, png_compression)
       end
     end
   rescue ex : File::Error
@@ -252,6 +256,7 @@ module Luster
     gen_mips : Bool = true,
     max_levels : Int32? = nil,
     atomic : Bool = false,
+    rdo : Bool = true,
   ) : Nil
     if atomic
       atomic_write(path) do |file|
@@ -263,7 +268,8 @@ module Luster
           is_normal: is_normal,
           quality: quality,
           gen_mips: gen_mips,
-          max_levels: max_levels
+          max_levels: max_levels,
+          rdo: rdo
         )
       end
     else
@@ -277,7 +283,8 @@ module Luster
           is_normal: is_normal,
           quality: quality,
           gen_mips: gen_mips,
-          max_levels: max_levels
+          max_levels: max_levels,
+          rdo: rdo
         )
       end
     end

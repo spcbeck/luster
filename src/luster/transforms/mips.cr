@@ -66,12 +66,14 @@ module Luster
         filter : Resize::Filter = Resize::Filter::Lanczos,
         normal_map : Bool = false,
       ) : Array(Array(Image))
-        face_chains = cubemap.faces.map do |face|
-          generate(face, max_levels: max_levels, filter: filter, normal_map: normal_map)
+        face_chains = Array(Array(Image)?).new(6, nil)
+        Parallel.each_index(6, cap_inner: true) do |face_idx|
+          face_chains[face_idx] = generate(cubemap.faces[face_idx], max_levels: max_levels, filter: filter, normal_map: normal_map)
         end
-        num_levels = face_chains[0].size
+        resolved = face_chains.compact
+        num_levels = resolved[0].size
         Array(Array(Image)).new(num_levels) do |lvl|
-          Array(Image).new(6) { |face_idx| face_chains[face_idx][lvl] }
+          Array(Image).new(6) { |face_idx| resolved[face_idx][lvl] }
         end
       end
 

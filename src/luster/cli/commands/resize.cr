@@ -55,7 +55,9 @@ module Luster
           quality : Int32? = nil
           bit_depth : Int32? = nil
           lossless : Bool? = nil
+          png_compression : PngCompression? = nil
           ktx2_mode : Ktx2Mode? = nil
+          ktx2_rdo : Bool? = nil
           jobs = 4
           json_output = false
           show_help = false
@@ -86,7 +88,9 @@ module Luster
             opt_parser.on("--lossless", "Force lossless VP8L encoding for WebP output") { lossless = true }
             opt_parser.on("--lossy", "Force lossy VP8 encoding for WebP output") { lossless = false }
             opt_parser.on("--ktx2-mode MODE", "BasisU KTX2 encoding mode: auto, uastc, or etc1s") { |v| ktx2_mode = Ktx2Mode.parse(v) }
+            opt_parser.on("--no-rdo", "Disable BasisU UASTC RDO optimization for faster encoding") { ktx2_rdo = false }
             opt_parser.on("--bit-depth BITS", "PNG bit depth: 8 (default) or 16") { |v| bit_depth = v.to_i32 }
+            opt_parser.on("--png-compression MODE", "PNG compression: default, fast, best, or none") { |v| png_compression = PngCompression.parse(v) }
             opt_parser.on("-j N", "--jobs N", "Number of concurrent fiber workers (default 4)") { |v| jobs = Math.max(1, v.to_i32) }
             opt_parser.on("--json", "Output machine-readable JSON") { json_output = true }
             opt_parser.on("-h", "--help", "Show help") { show_help = true }
@@ -141,11 +145,15 @@ module Luster
             rad = bleed_radius
             q = quality
             bd = bit_depth
+            pc = png_compression
+            kr = ktx2_rdo
             eff_filter = flt.nil? ? Transforms::Resize::Filter::Lanczos : flt
             eff_bleed = bld.nil? ? false : bld
             eff_bleed_radius = rad.nil? ? 8 : rad
             eff_quality = q.nil? ? 90 : q
             eff_bit_depth = bd.nil? ? 8 : bd
+            eff_png_comp = pc.nil? ? PngCompression::Default : pc
+            eff_ktx2_rdo = kr.nil? ? true : kr
             result = Transforms::Resize.call(
               img,
               width: width,
@@ -164,7 +172,9 @@ module Luster
               quality: eff_quality,
               bit_depth: eff_bit_depth,
               lossless: lossless,
+              png_compression: eff_png_comp,
               ktx2_mode: ktx2_mode,
+              ktx2_rdo: eff_ktx2_rdo,
               is_data: normal_mode || cs.linear?,
               is_normal: normal_mode,
               atomic: false
@@ -205,8 +215,10 @@ module Luster
             bleed: bleed,
             bleed_radius: bleed_radius,
             ktx2_mode: ktx2_mode,
+            ktx2_rdo: ktx2_rdo,
             bit_depth: bit_depth,
             lossless: lossless,
+            png_compression: png_compression,
             include_unmatched: include_unmatched
           )
 
@@ -303,15 +315,18 @@ module Luster
           pairs.each_with_index { |(src, dest_base), idx| queue.send({idx, src, dest_base}) }
           queue.close
 
+          inner_limit = Parallel.inner_workers_for(worker_count)
           worker_count.times do
             spawn do
-              while item = queue.receive?
-                idx, src, dest_base = item
-                begin
-                  res = resize_batch_item(src, dest_base, overrides, config, in_place, explicit_color_space, normal_mode, jobs)
-                  done.send({idx, res, nil})
-                rescue ex : Exception
-                  done.send({idx, nil, ex})
+              Parallel.with_max_workers(inner_limit) do
+                while item = queue.receive?
+                  idx, src, dest_base = item
+                  begin
+                    res = resize_batch_item(src, dest_base, overrides, config, in_place, explicit_color_space, normal_mode, jobs)
+                    done.send({idx, res, nil})
+                  rescue ex : Exception
+                    done.send({idx, nil, ex})
+                  end
                 end
               end
             end
@@ -417,7 +432,9 @@ module Luster
             quality: opts.quality,
             bit_depth: opts.bit_depth,
             lossless: opts.lossless,
+            png_compression: opts.png_compression,
             ktx2_mode: opts.ktx2_mode,
+            ktx2_rdo: opts.ktx2_rdo?,
             is_data: is_normal || cs.linear?,
             is_normal: is_normal,
             atomic: in_place
@@ -437,7 +454,9 @@ module Luster
           quality : Int32,
           bit_depth : Int32,
           lossless : Bool?,
+          png_compression : PngCompression,
           ktx2_mode : Ktx2Mode?,
+          ktx2_rdo : Bool,
           is_data : Bool,
           is_normal : Bool,
           atomic : Bool,
@@ -451,10 +470,11 @@ module Luster
               is_normal: is_normal,
               quality: quality,
               gen_mips: true,
-              atomic: atomic
+              atomic: atomic,
+              rdo: ktx2_rdo
             )
           else
-            Luster.write(dest_path, image, format: fmt, quality: quality, bit_depth: bit_depth, lossless: lossless, atomic: atomic)
+            Luster.write(dest_path, image, format: fmt, quality: quality, bit_depth: bit_depth, lossless: lossless, atomic: atomic, png_compression: png_compression)
           end
         end
       end

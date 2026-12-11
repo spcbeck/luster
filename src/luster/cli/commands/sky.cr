@@ -58,6 +58,7 @@ module Luster
           explicit_format : Format? = nil
           quality = 90
           lossless : Bool? = nil
+          png_compression = PngCompression::Default
           color_space : ColorSpace? = nil
           show_help = false
           positionals = [] of String
@@ -73,12 +74,13 @@ module Luster
             opt_parser.on("--tonemap MODE", "Tone mapping: none (default), aces, reinhard") { |v| tonemap = Transforms::Sky::ToneMap.parse(v) }
             opt_parser.on("--mips", "Generate full mipmap chain (for .ktx2 / .dds cubemap output)") { gen_mips = true }
             opt_parser.on("--pixel-format FMT", "GPU container pixel format: rgba8, rgba8_srgb, rgba16f, rgba32f") { |v| pixel_format = GPUPixelFormat.parse(v) }
-            opt_parser.on("--supercompression MODE", "KTX2 supercompression: none (default) or zlib") { |v| supercompression = Codec::KTX2::Supercompression.parse(v) }
+            opt_parser.on("--supercompression MODE", "KTX2 supercompression: none (default), zlib, or zstd") { |v| supercompression = Codec::KTX2::Supercompression.parse(v) }
             opt_parser.on("--format FMT", "Output format: hdr, png, webp, jpg, tga, ktx2, dds") { |v| explicit_format = Format.parse(v) }
             opt_parser.on("--color-space CS", "Override input color space: srgb, linear, hdr") { |v| color_space = ColorSpace.parse(v) }
             opt_parser.on("--quality Q", "JPEG/WebP quality 1-100 (default 90)") { |v| quality = v.to_i32 }
             opt_parser.on("--lossless", "Force lossless VP8L encoding for WebP output") { lossless = true }
             opt_parser.on("--lossy", "Force lossy VP8 encoding for WebP output") { lossless = false }
+            opt_parser.on("--png-compression MODE", "PNG compression: default, fast, best, or none") { |v| png_compression = PngCompression.parse(v) }
             opt_parser.on("-h", "--help", "Show help") { show_help = true }
             opt_parser.unknown_args do |remaining|
               positionals.concat(remaining)
@@ -116,7 +118,7 @@ module Luster
             out_img = Transforms::Sky.cubemap_to_equirect(cmap, width: width, height: height)
             out_img = apply_color_adjustments(out_img, resolved_exposure, tonemap)
             fmt = resolved_format || Format.from_extension?(out_target) || default_format_for(out_img)
-            write_single_sky_output(out_img, out_target, fmt, pixel_format, supercompression, gen_mips, quality, lossless, stderr)
+            write_single_sky_output(out_img, out_target, fmt, pixel_format, supercompression, gen_mips, quality, lossless, png_compression, stderr)
             stdout.puts "Wrote equirectangular #{out_target} (#{out_img.width}x#{out_img.height}, #{fmt.label})"
             return 0
           end
@@ -159,7 +161,7 @@ module Luster
               Luster.mkdir_p(out_dir)
               Luster::Cubemap::FACE_NAMES.each_with_index do |face_name, idx|
                 face_path = File.join(out_dir, "#{stem}_#{face_name}#{fmt.extension}")
-                Luster.write(face_path, cmap[idx], format: fmt, quality: quality, lossless: lossless)
+                Luster.write(face_path, cmap[idx], format: fmt, quality: quality, lossless: lossless, png_compression: png_compression)
               end
               stdout.puts "Wrote 6 cubemap faces to #{out_dir}/#{stem}_px..nz#{fmt.extension} (#{cmap.face_size}x#{cmap.face_size})"
             end
@@ -170,7 +172,7 @@ module Luster
             if gen_mips
               stderr.puts "Warning: --mips is ignored for '#{target_mode.label}' layout"
             end
-            write_single_sky_output(out_img, out_target, fmt, pixel_format, supercompression, false, quality, lossless, stderr)
+            write_single_sky_output(out_img, out_target, fmt, pixel_format, supercompression, false, quality, lossless, png_compression, stderr)
             stdout.puts "Wrote #{target_mode.label} #{out_target} (#{out_img.width}x#{out_img.height}, #{fmt.label})"
           in .equirect?
             # Handled above
@@ -253,6 +255,7 @@ module Luster
           gen_mips : Bool,
           quality : Int32,
           lossless : Bool?,
+          png_compression : PngCompression,
           stderr : IO,
         ) : Nil
           Formatters.warn_ignored_container_flags(stderr, fmt, pixel_format, supercompression, gen_mips: gen_mips)
@@ -266,7 +269,7 @@ module Luster
               supercompression: supercompression
             )
           else
-            Luster.write(out_target, img, format: fmt, quality: quality, lossless: lossless)
+            Luster.write(out_target, img, format: fmt, quality: quality, lossless: lossless, png_compression: png_compression)
           end
         end
       end

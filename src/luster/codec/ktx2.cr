@@ -5,10 +5,14 @@ module Luster
   module Codec
     # Pure-Crystal Khronos KTX2 container reader, writer, and header inspector.
     #
-    # Supports `supercompressionScheme` 0 (None) and 3 (ZLIB) for uncompressed RGBA8/RGBA16F/RGBA32F
-    # 2D textures and 6-face cubemaps with arbitrary mip chains, and inspects headers of any KTX2 file.
+    # Supports `supercompressionScheme` 0 (None), 2 (Zstandard via optional `zstd` CLI), and 3 (ZLIB,
+    # defaulting to `DEFAULT_ZLIB_LEVEL = 4` compressed across mip levels in parallel via `Luster::Parallel`)
+    # for uncompressed RGBA8/RGBA16F/RGBA32F 2D textures and 6-face cubemaps with arbitrary mip chains,
+    # and inspects headers of any KTX2 file.
     module KTX2
-      MAGIC = Bytes[0xAB, 0x4B, 0x54, 0x58, 0x20, 0x32, 0x30, 0xBB, 0x0D, 0x0A, 0x1A, 0x0A]
+      MAGIC              = Bytes[0xAB, 0x4B, 0x54, 0x58, 0x20, 0x32, 0x30, 0xBB, 0x0D, 0x0A, 0x1A, 0x0A]
+      DEFAULT_ZLIB_LEVEL = 4
+      DEFAULT_ZSTD_LEVEL = 3
 
       enum Supercompression : UInt32
         None    = 0
@@ -19,9 +23,10 @@ module Luster
         def self.parse(str : String) : Supercompression
           case str.strip.downcase
           when "none", "0" then None
+          when "zstd", "2" then Zstd
           when "zlib", "3" then Zlib
           else
-            raise ValidationError.new("Unsupported KTX2 supercompression '#{str}' for encoding (expected none or zlib)")
+            raise ValidationError.new("Unsupported KTX2 supercompression '#{str}' for encoding (expected none, zlib, or zstd)")
           end
         end
 
@@ -196,11 +201,11 @@ module Luster
                     raise FormatError.new("Unsupported KTX2 supercompression scheme #{info.supercompression_raw}")
         case supercomp
         when .none?, .zlib?
-          # Supported in pure Crystal
+          # Supported natively in pure Crystal
+        when .zstd?
+          zstd_bin = find_zstd_executable(for_decode: true)
         when .basis_lz?
           raise FormatError.new("KTX2 BasisLZ supercompression requires external BasisU decoder")
-        when .zstd?
-          raise FormatError.new("KTX2 Zstd supercompression is not supported by pure-Crystal stdlib (use zlib or none)")
         end
 
         level_index_end = 80_i64 + info.level_count.to_i64 * 24_i64
@@ -236,12 +241,16 @@ module Luster
           expected_total = Binary.checked_byte_size(mw, mh, bpp, info.face_count)
 
           raw_slice = bytes[offset.to_i32, length.to_i32]
-          level_bytes = if supercomp.zlib?
+          level_bytes = if supercomp.zlib? || supercomp.zstd?
                           if entry.uncompressed_byte_length > expected_total.to_u64
                             raise FormatError.new("KTX2 mip level #{lvl} uncompressed length #{entry.uncompressed_byte_length} exceeds expected #{expected_total} bytes")
                           end
                           expected_uncomp = entry.uncompressed_byte_length > 0_u64 ? entry.uncompressed_byte_length.to_i32 : expected_total
-                          decompress_zlib(raw_slice, expected_uncomp)
+                          if supercomp.zlib?
+                            decompress_zlib(raw_slice, expected_uncomp)
+                          else
+                            decompress_zstd(raw_slice, expected_uncomp, zstd_bin)
+                          end
                         else
                           raw_slice
                         end
@@ -271,9 +280,11 @@ module Luster
         io : IO,
         pixel_format : GPUPixelFormat? = nil,
         supercompression : Supercompression = Supercompression::None,
+        zlib_level : Int32 = DEFAULT_ZLIB_LEVEL,
+        zstd_level : Int32 = DEFAULT_ZSTD_LEVEL,
       ) : Nil
         fmt = pixel_format || GPUPixelFormat.for_color_space(image.color_space)
-        encode([[image]], io, fmt, supercompression)
+        encode([[image]], io, fmt, supercompression, zlib_level, zstd_level)
       end
 
       def self.encode(
@@ -281,9 +292,11 @@ module Luster
         io : IO,
         pixel_format : GPUPixelFormat? = nil,
         supercompression : Supercompression = Supercompression::None,
+        zlib_level : Int32 = DEFAULT_ZLIB_LEVEL,
+        zstd_level : Int32 = DEFAULT_ZSTD_LEVEL,
       ) : Nil
         fmt = pixel_format || GPUPixelFormat.for_color_space(cubemap.color_space)
-        encode([cubemap.faces], io, fmt, supercompression)
+        encode([cubemap.faces], io, fmt, supercompression, zlib_level, zstd_level)
       end
 
       # Encodes `[level][face]` mip levels into a spec-compliant Khronos KTX2 container.
@@ -292,10 +305,19 @@ module Luster
         io : IO,
         pixel_format : GPUPixelFormat? = nil,
         supercompression : Supercompression = Supercompression::None,
+        zlib_level : Int32 = DEFAULT_ZLIB_LEVEL,
+        zstd_level : Int32 = DEFAULT_ZSTD_LEVEL,
       ) : Nil
-        if supercompression.basis_lz? || supercompression.zstd?
-          raise ValidationError.new("KTX2 encoding only supports 'none' or 'zlib' supercompression")
+        if supercompression.basis_lz?
+          raise ValidationError.new("KTX2 encoding only supports 'none', 'zlib', or 'zstd' supercompression")
         end
+        if supercompression.zlib? && !(0..9).includes?(zlib_level)
+          raise ValidationError.new("KTX2 zlib_level must be between 0 and 9 (got #{zlib_level})")
+        end
+        if supercompression.zstd? && !(1..19).includes?(zstd_level)
+          raise ValidationError.new("KTX2 zstd_level must be between 1 and 19 (got #{zstd_level})")
+        end
+        zstd_bin = supercompression.zstd? ? find_zstd_executable : nil
 
         base_w, base_h, level_count, face_count = Binary.validate_mip_chain(mip_levels, "KTX2")
         base_img = mip_levels[0][0]
@@ -323,13 +345,7 @@ module Luster
           buf.to_slice
         end
 
-        stored_levels = Array(Bytes).new(level_count) do |lvl|
-          if supercompression.zlib?
-            compress_zlib(raw_levels[lvl])
-          else
-            raw_levels[lvl]
-          end
-        end
+        stored_levels = compress_levels(raw_levels, supercompression, zlib_level, zstd_level, zstd_bin)
 
         entries = Array(LevelIndexEntry).new(level_count, LevelIndexEntry.new(0_u64, 0_u64, 0_u64))
         cursor = data_start.to_i64
@@ -471,37 +487,161 @@ module Luster
         result
       end
 
-      private def self.compress_zlib(data : Bytes) : Bytes
+      private def self.compress_levels(
+        raw_levels : Array(Bytes),
+        supercompression : Supercompression,
+        zlib_level : Int32,
+        zstd_level : Int32,
+        zstd_bin : String? = nil,
+      ) : Array(Bytes)
+        return raw_levels if supercompression.none?
+
+        stored = Array(Bytes).new(raw_levels.size, Bytes.empty)
+        if supercompression.zlib?
+          Parallel.each_index(raw_levels.size) do |lvl|
+            stored[lvl] = compress_zlib(raw_levels[lvl], level: zlib_level)
+          end
+        elsif supercompression.zstd?
+          bin = zstd_bin || find_zstd_executable
+          Parallel.each_index(raw_levels.size) do |lvl|
+            stored[lvl] = compress_zstd(raw_levels[lvl], level: zstd_level, zstd_bin: bin)
+          end
+        end
+        stored
+      end
+
+      private def self.compress_zlib(data : Bytes, level : Int32 = DEFAULT_ZLIB_LEVEL) : Bytes
         io = IO::Memory.new
-        Compress::Zlib::Writer.open(io) do |writer|
+        Compress::Zlib::Writer.open(io, level: level) do |writer|
           writer.write(data)
         end
         io.to_slice
       end
 
-      private def self.decompress_zlib(compressed : Bytes, expected_size : Int32) : Bytes
-        io = IO::Memory.new(compressed)
+      private def self.read_exact_stream(stream : IO, expected_size : Int32, label : String) : Bytes
         result = Bytes.new(expected_size)
         filled = 0
+        while filled < expected_size
+          read_len = stream.read(result[filled..])
+          break if read_len == 0
+          filled += read_len
+        end
+        if filled < expected_size
+          raise FormatError.new("KTX2 #{label} decompression yielded #{filled} bytes (expected #{expected_size})")
+        end
+        extra = uninitialized UInt8[1]
+        if stream.read(extra.to_slice) > 0
+          raise FormatError.new("KTX2 #{label} decompression exceeded expected #{expected_size} bytes")
+        end
+        result
+      end
+
+      private def self.decompress_zlib(compressed : Bytes, expected_size : Int32) : Bytes
+        io = IO::Memory.new(compressed)
+        result = Bytes.empty
         Compress::Zlib::Reader.open(io) do |reader|
-          while filled < expected_size
-            read_len = reader.read(result[filled..])
-            break if read_len == 0
-            filled += read_len
-          end
-          if filled < expected_size
-            raise FormatError.new("KTX2 zlib decompression yielded #{filled} bytes (expected #{expected_size})")
-          end
-          extra = uninitialized UInt8[1]
-          if reader.read(extra.to_slice) > 0
-            raise FormatError.new("KTX2 zlib decompression exceeded expected #{expected_size} bytes")
-          end
+          result = read_exact_stream(reader, expected_size, "zlib")
         end
         result
       rescue ex : Luster::Error
         raise ex
       rescue ex
         raise FormatError.new("Failed to decompress KTX2 zlib payload: #{ex.message}")
+      end
+
+      private def self.find_zstd_executable(for_decode : Bool = false) : String
+        Process.find_executable("zstd") || begin
+          msg = "KTX2 zstd supercompression requires the 'zstd' CLI on PATH (install zstd or use --supercompression zlib/none)"
+          raise for_decode ? FormatError.new(msg) : Error.new(msg)
+        end
+      end
+
+      private def self.run_zstd_pipe(zstd_bin : String, args : Array(String), input_bytes : Bytes, & : IO -> Nil) : {Process::Status, String}
+        proc = Process.new(zstd_bin, args, input: Process::Redirect::Pipe, output: Process::Redirect::Pipe, error: Process::Redirect::Pipe)
+        writer_done = Channel(Nil).new(1)
+        err_ch = Channel(String).new(1)
+
+        spawn do
+          proc.input.write(input_bytes)
+        rescue IO::Error
+        ensure
+          begin
+            proc.input.close
+          rescue IO::Error
+          end
+          writer_done.send(nil)
+        end
+
+        spawn do
+          err_ch.send(proc.error.gets_to_end)
+        rescue IO::Error
+          err_ch.send("")
+        ensure
+          begin
+            proc.error.close
+          rescue IO::Error
+          end
+        end
+
+        begin
+          yield proc.output
+        rescue ex
+          begin
+            proc.terminate
+          rescue
+          end
+          begin
+            proc.output.close
+          rescue IO::Error
+          end
+          writer_done.receive
+          err_ch.receive
+          begin
+            proc.wait
+          rescue
+          end
+          raise ex
+        end
+
+        begin
+          proc.output.close
+        rescue IO::Error
+        end
+        writer_done.receive
+        err_msg = err_ch.receive
+        {proc.wait, err_msg}
+      end
+
+      private def self.compress_zstd(data : Bytes, level : Int32 = DEFAULT_ZSTD_LEVEL, zstd_bin : String? = nil) : Bytes
+        bin = zstd_bin || find_zstd_executable
+        out_io = IO::Memory.new
+        status, err_msg = run_zstd_pipe(bin, ["-q", "-c", "-#{level}", "--stream-size=#{data.size}"], data) do |stdout_io|
+          IO.copy(stdout_io, out_io)
+        end
+        unless status.success?
+          detail = err_msg.strip
+          suffix = detail.empty? ? "" : ": #{detail}"
+          raise Error.new("zstd compression failed (exit #{status.exit_code})#{suffix}")
+        end
+        out_io.to_slice
+      end
+
+      private def self.decompress_zstd(compressed : Bytes, expected_size : Int32, zstd_bin : String? = nil) : Bytes
+        bin = zstd_bin || find_zstd_executable(for_decode: true)
+        result = Bytes.empty
+        status, err_msg = run_zstd_pipe(bin, ["-d", "-q", "-c"], compressed) do |stdout_io|
+          result = read_exact_stream(stdout_io, expected_size, "zstd")
+        end
+        unless status.success?
+          detail = err_msg.strip
+          suffix = detail.empty? ? "" : ": #{detail}"
+          raise FormatError.new("Failed to decompress KTX2 zstd payload#{suffix}")
+        end
+        result
+      rescue ex : Luster::Error
+        raise ex
+      rescue ex
+        raise FormatError.new("Failed to decompress KTX2 zstd payload: #{ex.message}")
       end
 
       private def self.describe_vk_format(vk : UInt32, type_size : UInt32) : {String, Int32, Int32, Bool}

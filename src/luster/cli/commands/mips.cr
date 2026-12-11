@@ -16,9 +16,11 @@ module Luster
           pixel_format : GPUPixelFormat? = nil
           supercompression = Codec::KTX2::Supercompression::None
           ktx2_mode : Ktx2Mode? = nil
+          no_rdo = false
           explicit_format : Format? = nil
           quality = 90
           lossless : Bool? = nil
+          png_compression = PngCompression::Default
           show_help = false
           positionals = [] of String
 
@@ -33,12 +35,14 @@ module Luster
             opt_parser.on("--bleed-radius PX", "Alpha-edge bleed radius (default 8)") { |v| bleed_radius = v.to_i32 }
             opt_parser.on("--strip", "Pack all mip levels side-by-side into a single horizontal strip image") { strip = true }
             opt_parser.on("--pixel-format FMT", "GPU container pixel format: rgba8, rgba8_srgb, rgba16f, rgba32f") { |v| pixel_format = GPUPixelFormat.parse(v) }
-            opt_parser.on("--supercompression MODE", "KTX2 supercompression: none (default) or zlib") { |v| supercompression = Codec::KTX2::Supercompression.parse(v) }
+            opt_parser.on("--supercompression MODE", "KTX2 supercompression: none (default), zlib, or zstd") { |v| supercompression = Codec::KTX2::Supercompression.parse(v) }
             opt_parser.on("--ktx2-mode MODE", "BasisU KTX2 encoding mode: auto, uastc, or etc1s") { |v| ktx2_mode = Ktx2Mode.parse(v) }
+            opt_parser.on("--no-rdo", "Disable BasisU UASTC RDO optimization for faster encoding") { no_rdo = true }
             opt_parser.on("--format FMT", "Output format: png, hdr, webp, jpg, tga, ktx2, dds") { |v| explicit_format = Format.parse(v) }
             opt_parser.on("--quality Q", "JPEG/WebP/BasisU quality 1-100 (default 90)") { |v| quality = v.to_i32 }
             opt_parser.on("--lossless", "Force lossless VP8L encoding for WebP output") { lossless = true }
             opt_parser.on("--lossy", "Force lossy VP8 encoding for WebP output") { lossless = false }
+            opt_parser.on("--png-compression MODE", "PNG compression: default, fast, best, or none") { |v| png_compression = PngCompression.parse(v) }
             opt_parser.on("-h", "--help", "Show help") { show_help = true }
             opt_parser.unknown_args do |remaining|
               positionals.concat(remaining)
@@ -92,7 +96,8 @@ module Luster
               is_normal: normal_mode,
               quality: quality,
               gen_mips: true,
-              max_levels: max_levels
+              max_levels: max_levels,
+              rdo: !no_rdo
             )
             stdout.puts "Wrote #{out_target} (#{img.width}x#{img.height}, BasisU #{km.label}, ktx2)"
             return 0
@@ -120,7 +125,7 @@ module Luster
                 supercompression: supercompression
               )
             else
-              Luster.write(out_target, strip_img, format: fmt, quality: quality, lossless: lossless)
+              Luster.write(out_target, strip_img, format: fmt, quality: quality, lossless: lossless, png_compression: png_compression)
             end
             stdout.puts "Wrote mip strip #{out_target} (#{strip_img.width}x#{strip_img.height}, #{levels.size} levels, #{fmt.label})"
             return 0
@@ -150,7 +155,7 @@ module Luster
 
           levels.each_with_index do |lvl, idx|
             mip_path = File.join(out_dir, "#{stem}_mip#{idx}#{fmt.extension}")
-            Luster.write(mip_path, lvl, format: fmt, quality: quality, lossless: lossless)
+            Luster.write(mip_path, lvl, format: fmt, quality: quality, lossless: lossless, png_compression: png_compression)
           end
 
           stdout.puts "Wrote #{levels.size} mip levels to #{out_dir}/#{stem}_mip0..#{levels.size - 1}#{fmt.extension}"

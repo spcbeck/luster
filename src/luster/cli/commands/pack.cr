@@ -28,6 +28,7 @@ module Luster
           quality = 90
           bit_depth = 8
           lossless : Bool? = nil
+          png_compression = PngCompression::Default
           strict = false
           show_help = false
           positionals = [] of String
@@ -62,6 +63,7 @@ module Luster
             opt_parser.on("--lossless", "Force lossless VP8L encoding for WebP output") { lossless = true }
             opt_parser.on("--lossy", "Force lossy VP8 encoding for WebP output") { lossless = false }
             opt_parser.on("--bit-depth BITS", "PNG bit depth: 8 (default) or 16") { |v| bit_depth = v.to_i32 }
+            opt_parser.on("--png-compression MODE", "PNG compression: default, fast, best, or none") { |v| png_compression = PngCompression.parse(v) }
             opt_parser.on("--strict", "Error on mismatched input dimensions instead of resampling") { strict = true }
             opt_parser.on("-h", "--help", "Show help") { show_help = true }
             opt_parser.unknown_args do |remaining|
@@ -90,15 +92,11 @@ module Luster
 
           warnings = [] of String
           result = if orm_mode
-                     ao_img = ao_path.try { |path| Luster.read(path, color_space: ColorSpace::Linear) }
-                     rough_img = rough_path.try { |path| Luster.read(path, color_space: ColorSpace::Linear) }
-                     gloss_img = gloss_path.try { |path| Luster.read(path, color_space: ColorSpace::Linear) }
-                     metal_img = metal_path.try { |path| Luster.read(path, color_space: ColorSpace::Linear) }
-                     Transforms::Pack.orm(
-                       ao: ao_img,
-                       roughness: rough_img,
-                       glossiness: gloss_img,
-                       metallic: metal_img,
+                     Transforms::Pack.orm_files(
+                       ao_path: ao_path,
+                       roughness_path: rough_path,
+                       glossiness_path: gloss_path,
+                       metallic_path: metal_path,
                        width: width,
                        height: height,
                        max_size: max_size,
@@ -110,12 +108,11 @@ module Luster
                        stderr.puts "Error: specify --orm or at least one channel source (--r/--g/--b/--a)"
                        return 1
                      end
-                     decoded_cache = {} of {String, ColorSpace} => Image
-                     r_src = resolve_channel_source(r_spec, 0.0_f32, invert_r, decoded_cache)
-                     g_src = resolve_channel_source(g_spec, 0.0_f32, invert_g, decoded_cache)
-                     b_src = resolve_channel_source(b_spec, 0.0_f32, invert_b, decoded_cache)
-                     a_src = resolve_channel_source(a_spec, 1.0_f32, invert_a, decoded_cache)
-                     Transforms::Pack.call(
+                     r_src = resolve_file_channel_source(r_spec, 0.0_f32, invert_r)
+                     g_src = resolve_file_channel_source(g_spec, 0.0_f32, invert_g)
+                     b_src = resolve_file_channel_source(b_spec, 0.0_f32, invert_b)
+                     a_src = resolve_file_channel_source(a_spec, 1.0_f32, invert_a)
+                     Transforms::Pack.pack_files(
                        r: r_src,
                        g: g_src,
                        b: b_src,
@@ -130,34 +127,31 @@ module Luster
 
           warnings.each { |w| stderr.puts "Warning: #{w}" }
           fmt = Formatters.resolve_output_format(out_file, explicit_format)
-          Luster.write(out_file, result, format: fmt, quality: quality, bit_depth: bit_depth, lossless: lossless)
+          Luster.write(out_file, result, format: fmt, quality: quality, bit_depth: bit_depth, lossless: lossless, png_compression: png_compression)
           stdout.puts "Wrote #{out_file} (#{result.width}x#{result.height}, #{fmt.label})"
           0
         end
 
-        private def self.resolve_channel_source(
+        private def self.resolve_file_channel_source(
           spec : String?,
           default_constant : Float32,
           invert : Bool,
-          decoded_cache : Hash({String, ColorSpace}, Image),
-        ) : Transforms::Pack::ChannelSource
+        ) : Transforms::Pack::FileChannelSpec
           if s = spec
-            parse_channel_spec(s, ColorSpace::Linear, invert, decoded_cache)
+            parse_file_channel_spec(s, invert)
           else
-            Transforms::Pack::ChannelSource.constant(default_constant, invert)
+            Transforms::Pack::FileChannelSpec.constant(default_constant, invert)
           end
         end
 
-        private def self.parse_channel_spec(
+        private def self.parse_file_channel_spec(
           spec : String,
-          color_space : ColorSpace = ColorSpace::Linear,
           invert : Bool = false,
-          decoded_cache : Hash({String, ColorSpace}, Image)? = nil,
-        ) : Transforms::Pack::ChannelSource
+        ) : Transforms::Pack::FileChannelSpec
           trimmed = spec.strip
           if val = trimmed.to_f32?
             raise ValidationError.new("Channel constant '#{spec}' must be in [0.0, 1.0]") if val < 0.0_f32 || val > 1.0_f32
-            return Transforms::Pack::ChannelSource.constant(val, invert)
+            return Transforms::Pack::FileChannelSpec.constant(val, invert)
           end
 
           path = trimmed
@@ -170,13 +164,7 @@ module Luster
             end
           end
 
-          img = if cache = decoded_cache
-                  key = {File.expand_path(path), color_space}
-                  cache[key] ||= Luster.read(path, color_space: color_space)
-                else
-                  Luster.read(path, color_space: color_space)
-                end
-          Transforms::Pack::ChannelSource.from_image(img, selector, invert)
+          Transforms::Pack::FileChannelSpec.from_file(path, selector, invert)
         end
       end
     end

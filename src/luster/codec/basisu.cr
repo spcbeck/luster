@@ -72,6 +72,7 @@ module Luster
         quality : Int32 = 85,
         gen_mips : Bool = true,
         max_levels : Int32? = nil,
+        rdo : Bool = true,
       ) : Nil
         bin_name = backend
         unless bin_name
@@ -123,7 +124,7 @@ module Luster
                          copy.color_space = ColorSpace::SRGB
                          copy
                        end
-          Luster.write(in_png, encode_img, format: Format::PNG, bit_depth: 8)
+          Luster.write(in_png, encode_img, format: Format::PNG, bit_depth: 8, png_compression: PngCompression::Fast)
 
           cmd_args = build_backend_args(
             bin_name: bin_name,
@@ -135,7 +136,8 @@ module Luster
             uastc_level: uastc_level,
             etc1s_qlevel: etc1s_qlevel,
             gen_mips: gen_mips,
-            max_levels: max_levels
+            max_levels: max_levels,
+            rdo: rdo
           )
 
           out_io = IO::Memory.new
@@ -162,6 +164,7 @@ module Luster
         quality : Int32 = 85,
         gen_mips : Bool = true,
         max_levels : Int32? = nil,
+        rdo : Bool = true,
       ) : Bytes
         io = IO::Memory.new
         encode_ktx2(
@@ -172,12 +175,13 @@ module Luster
           is_normal: is_normal,
           quality: quality,
           gen_mips: gen_mips,
-          max_levels: max_levels
+          max_levels: max_levels,
+          rdo: rdo
         )
         io.to_slice
       end
 
-      private def self.build_backend_args(
+      def self.build_backend_args(
         bin_name : String,
         in_png : String,
         out_ktx2 : String,
@@ -188,6 +192,7 @@ module Luster
         etc1s_qlevel : Int32,
         gen_mips : Bool,
         max_levels : Int32?,
+        rdo : Bool,
       ) : Array(String)
         case bin_name
         when "toktx"
@@ -198,7 +203,7 @@ module Luster
           ]
           if use_uastc
             args << "--uastc_quality" << uastc_level.to_s << "--zcmp" << "6"
-            args << "--uastc_rdo_l" << "1.0" unless is_data
+            args << "--uastc_rdo_l" << "1.0" if rdo && !is_data
           else
             args << "--qlevel" << etc1s_qlevel.to_s
           end
@@ -214,7 +219,7 @@ module Luster
           args = ["-ktx2"]
           if use_uastc
             args << "-uastc" << "-uastc_level" << uastc_level.to_s
-            args << "-uastc_rdo_l" << "1.0" unless is_data
+            args << "-uastc_rdo_l" << "1.0" if rdo && !is_data
           else
             args << "-q" << etc1s_qlevel.to_s
           end

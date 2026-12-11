@@ -12,6 +12,7 @@ module Luster
           quality = 90
           bit_depth = 8
           lossless : Bool? = nil
+          png_compression = PngCompression::Default
           show_help = false
           positionals = [] of String
 
@@ -25,6 +26,7 @@ module Luster
             opt_parser.on("--lossless", "Force lossless VP8L encoding for WebP output") { lossless = true }
             opt_parser.on("--lossy", "Force lossy VP8 encoding for WebP output") { lossless = false }
             opt_parser.on("--bit-depth BITS", "PNG bit depth: 8 (default) or 16") { |v| bit_depth = v.to_i32 }
+            opt_parser.on("--png-compression MODE", "PNG compression: default, fast, best, or none") { |v| png_compression = PngCompression.parse(v) }
             opt_parser.on("-h", "--help", "Show help") { show_help = true }
             opt_parser.unknown_args do |remaining|
               positionals.concat(remaining)
@@ -53,7 +55,7 @@ module Luster
           img = Luster.read(positionals[0], color_space: color_space)
           result = Transforms::Bleed.call(img, radius: radius)
           fmt = Formatters.resolve_output_format(out_file, explicit_format)
-          Luster.write(out_file, result, format: fmt, quality: quality, bit_depth: bit_depth, lossless: lossless)
+          Luster.write(out_file, result, format: fmt, quality: quality, bit_depth: bit_depth, lossless: lossless, png_compression: png_compression)
           stdout.puts "Wrote #{out_file} (#{result.width}x#{result.height}, #{fmt.label})"
           0
         end

@@ -104,15 +104,18 @@ module Luster
         end
         queue.close
 
+        inner_limit = Parallel.inner_workers_for(worker_count)
         worker_count.times do
           spawn do
-            while item = queue.receive?
-              idx, path, slot = item
-              begin
-                res = process_in_place_file(path, slot, overrides, force, jobs, config)
-                done.send({idx, res, nil})
-              rescue ex : Exception
-                done.send({idx, nil, ex})
+            Parallel.with_max_workers(inner_limit) do
+              while item = queue.receive?
+                idx, path, slot = item
+                begin
+                  res = process_in_place_file(path, slot, overrides, force, jobs, config)
+                  done.send({idx, res, nil})
+                rescue ex : Exception
+                  done.send({idx, nil, ex})
+                end
               end
             end
           end
@@ -170,15 +173,19 @@ module Luster
         work_items.each { |item| queue.send(item) }
         queue.close
 
-        Math.min(worker_count, work_items.size).times do
+        actual_workers = Math.min(worker_count, work_items.size)
+        inner_limit = Parallel.inner_workers_for(actual_workers)
+        actual_workers.times do
           spawn do
-            while item = queue.receive?
-              idx, set, opts, sig = item
-              begin
-                res = Cooker.cook_set(set, opts, already_cooked_shared: cooked_shared)
-                done.send({idx, opts.output_dir, sig, res, nil})
-              rescue ex : Exception
-                done.send({idx, opts.output_dir, sig, nil, ex})
+            Parallel.with_max_workers(inner_limit) do
+              while item = queue.receive?
+                idx, set, opts, sig = item
+                begin
+                  res = Cooker.cook_set(set, opts, already_cooked_shared: cooked_shared)
+                  done.send({idx, opts.output_dir, sig, res, nil})
+                rescue ex : Exception
+                  done.send({idx, opts.output_dir, sig, nil, ex})
+                end
               end
             end
           end
@@ -231,15 +238,19 @@ module Luster
         job_list.each { |out_path, (set, opts)| queue.send({out_path, set, opts}) }
         queue.close
 
-        Math.min(worker_count, job_list.size).times do
+        actual_workers = Math.min(worker_count, job_list.size)
+        inner_limit = Parallel.inner_workers_for(actual_workers)
+        actual_workers.times do
           spawn do
-            while job = queue.receive?
-              out_path, set, opts = job
-              begin
-                cook_shared_normal_job(out_path, set, opts)
-                done.send({out_path, nil})
-              rescue ex : Exception
-                done.send({out_path, ex})
+            Parallel.with_max_workers(inner_limit) do
+              while job = queue.receive?
+                out_path, set, opts = job
+                begin
+                  cook_shared_normal_job(out_path, set, opts)
+                  done.send({out_path, nil})
+                rescue ex : Exception
+                  done.send({out_path, ex})
+                end
               end
             end
           end

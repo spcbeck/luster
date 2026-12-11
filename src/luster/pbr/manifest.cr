@@ -28,8 +28,10 @@ module Luster
         getter pixel_format : String?
         getter supercompression : String?
         getter ktx2_mode : String?
+        getter? ktx2_rdo : Bool?
         getter bit_depth : Int32?
         getter? lossless : Bool?
+        getter png_compression : String?
         getter? include_unmatched : Bool?
 
         def validate_options!(context : String) : Nil
@@ -71,6 +73,9 @@ module Luster
           end
           if bd = bit_depth
             raise ValidationError.new("#{context}: bit_depth must be 8 or 16 (got #{bd})") unless bd == 8 || bd == 16
+          end
+          if pc = png_compression
+            PngCompression.parse(pc)
           end
         end
       end
@@ -169,8 +174,10 @@ module Luster
         property pixel_format : String? = nil
         property supercompression : String? = nil
         property ktx2_mode : String? = nil
+        property ktx2_rdo : Bool? = nil
         property bit_depth : Int32? = nil
         property lossless : Bool? = nil
+        property png_compression : String? = nil
         property include_unmatched : Bool? = nil
 
         def apply!(src : OptionFields) : Nil
@@ -192,8 +199,10 @@ module Luster
           @pixel_format = src.pixel_format unless src.pixel_format.nil?
           @supercompression = src.supercompression unless src.supercompression.nil?
           @ktx2_mode = src.ktx2_mode unless src.ktx2_mode.nil?
+          @ktx2_rdo = src.ktx2_rdo? unless src.ktx2_rdo?.nil?
           @bit_depth = src.bit_depth unless src.bit_depth.nil?
           @lossless = src.lossless? unless src.lossless?.nil?
+          @png_compression = src.png_compression unless src.png_compression.nil?
           @include_unmatched = src.include_unmatched? unless src.include_unmatched?.nil?
         end
       end
@@ -278,6 +287,7 @@ module Luster
         pf = overrides.pixel_format || merged.pixel_format.try { |pf_str| GPUPixelFormat.parse(pf_str) }
         sc = overrides.supercompression || merged.supercompression.try { |sc_str| Codec::KTX2::Supercompression.parse(sc_str) } || Codec::KTX2::Supercompression::None
         km = overrides.ktx2_mode || merged.ktx2_mode.try { |km_str| Ktx2Mode.parse(km_str) }
+        pc = overrides.png_compression || merged.png_compression.try { |pc_str| PngCompression.parse(pc_str) } || PngCompression::Default
         effective_target = overrides.target || @target.try { |target_str| Target.parse(target_str) }
 
         opts = CookOptions.new(
@@ -304,8 +314,10 @@ module Luster
           pixel_format: pf,
           supercompression: sc,
           ktx2_mode: km,
+          ktx2_rdo: coalesce_bool(overrides.ktx2_rdo, merged.ktx2_rdo, default: true),
           bit_depth: overrides.bit_depth || merged.bit_depth || 8,
           lossless: coalesce_optional_bool(overrides.lossless, merged.lossless),
+          png_compression: pc,
           include_unmatched: coalesce_bool(overrides.include_unmatched, merged.include_unmatched, default: false)
         )
         {opts, explicit_fmt}

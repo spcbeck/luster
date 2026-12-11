@@ -312,4 +312,210 @@ describe "Pure-Crystal KTX2 and DDS GPU containers" do
     IO::ByteFormat::LittleEndian.encode(4_u32, dx10_arr[140, 4]) # arraySize = 4
     expect_raises(Luster::FormatError) { Luster::Codec::DDS.decode(dx10_arr) }
   end
+
+  it "honors rdo flag in BasisU KTX2 encoding and backend args" do
+    args_with_rdo = Luster::Codec::BasisU.build_backend_args(
+      bin_name: "basisu",
+      in_png: "in.png",
+      out_ktx2: "out.ktx2",
+      use_uastc: true,
+      is_data: false,
+      quality: 90,
+      uastc_level: 2,
+      etc1s_qlevel: 229,
+      gen_mips: true,
+      max_levels: nil,
+      rdo: true
+    )
+    args_with_rdo.should contain("-uastc_rdo_l")
+
+    args_no_rdo = Luster::Codec::BasisU.build_backend_args(
+      bin_name: "basisu",
+      in_png: "in.png",
+      out_ktx2: "out.ktx2",
+      use_uastc: true,
+      is_data: false,
+      quality: 90,
+      uastc_level: 2,
+      etc1s_qlevel: 229,
+      gen_mips: true,
+      max_levels: nil,
+      rdo: false
+    )
+    args_no_rdo.should_not contain("-uastc_rdo_l")
+
+    toktx_no_rdo = Luster::Codec::BasisU.build_backend_args(
+      bin_name: "toktx",
+      in_png: "in.png",
+      out_ktx2: "out.ktx2",
+      use_uastc: true,
+      is_data: false,
+      quality: 90,
+      uastc_level: 2,
+      etc1s_qlevel: 229,
+      gen_mips: true,
+      max_levels: nil,
+      rdo: false
+    )
+    toktx_no_rdo.should_not contain("--uastc_rdo_l")
+  end
+
+  it "uses zlib level 4 by default, supports custom zlib_level across parallel mip encoding, and rejects out-of-range levels" do
+    Luster::Codec::KTX2::DEFAULT_ZLIB_LEVEL.should eq(4)
+
+    img = Luster::Image.new(16, 16, Luster::ColorSpace::Linear)
+    16.times do |y|
+      16.times do |x|
+        img.set_pixel(x, y, x / 15.0_f32, y / 15.0_f32, ((x ^ y) & 0xF) / 15.0_f32, 1.0_f32)
+      end
+    end
+    mips = Luster::Transforms::Mips.generate(img).map { |mip| [mip] }
+    mips.size.should eq(5)
+
+    {nil, 1, 6}.each do |lvl|
+      io = IO::Memory.new
+      if lvl
+        Luster::Codec::KTX2.encode(
+          mips,
+          io,
+          pixel_format: Luster::GPUPixelFormat::RGBA8Unorm,
+          supercompression: Luster::Codec::KTX2::Supercompression::Zlib,
+          zlib_level: lvl
+        )
+      else
+        Luster::Codec::KTX2.encode(
+          mips,
+          io,
+          pixel_format: Luster::GPUPixelFormat::RGBA8Unorm,
+          supercompression: Luster::Codec::KTX2::Supercompression::Zlib
+        )
+      end
+
+      decoded = Luster::Codec::KTX2.decode(io.to_slice)
+      decoded.level_count.should eq(5)
+      decoded.supercompression.should eq(Luster::Codec::KTX2::Supercompression::Zlib)
+
+      mips.each_with_index do |mip_faces, m_idx|
+        expected = mip_faces[0]
+        actual = decoded.mip_levels[m_idx][0]
+        actual.width.should eq(expected.width)
+        actual.height.should eq(expected.height)
+        expected.height.times do |row|
+          expected.width.times do |col|
+            er, eg, eb, ea = expected.pixel(col, row)
+            ar, ag, ab, aa = actual.pixel(col, row)
+            ar.should be_close(er, 0.01_f32)
+            ag.should be_close(eg, 0.01_f32)
+            ab.should be_close(eb, 0.01_f32)
+            aa.should be_close(ea, 0.01_f32)
+          end
+        end
+      end
+    end
+
+    expect_raises(Luster::ValidationError) do
+      Luster::Codec::KTX2.encode(
+        mips,
+        IO::Memory.new,
+        pixel_format: Luster::GPUPixelFormat::RGBA8Unorm,
+        supercompression: Luster::Codec::KTX2::Supercompression::Zlib,
+        zlib_level: -1
+      )
+    end
+    expect_raises(Luster::ValidationError) do
+      Luster::Codec::KTX2.encode(
+        mips,
+        IO::Memory.new,
+        pixel_format: Luster::GPUPixelFormat::RGBA8Unorm,
+        supercompression: Luster::Codec::KTX2::Supercompression::Zlib,
+        zlib_level: 10
+      )
+    end
+  end
+
+  it "parses Zstd supercompression, validates zstd_level bounds, and round-trips KTX2 Zstd when zstd CLI is available" do
+    Luster::Codec::KTX2::Supercompression.parse("zstd").should eq(Luster::Codec::KTX2::Supercompression::Zstd)
+    Luster::Codec::KTX2::Supercompression.parse("2").should eq(Luster::Codec::KTX2::Supercompression::Zstd)
+
+    img = Luster::Image.new(16, 16, Luster::ColorSpace::Linear)
+    16.times do |row|
+      16.times do |col|
+        img.set_pixel(col, row, col / 15.0_f32, row / 15.0_f32, ((col ^ row) & 0xF) / 15.0_f32, 1.0_f32)
+      end
+    end
+    mips = Luster::Transforms::Mips.generate(img)
+
+    if zstd_bin = Process.find_executable("zstd")
+      {0, 20}.each do |bad_level|
+        expect_raises(Luster::ValidationError) do
+          Luster::Codec::KTX2.encode(
+            mips.map { |mip| [mip] },
+            IO::Memory.new,
+            pixel_format: Luster::GPUPixelFormat::RGBA8Unorm,
+            supercompression: Luster::Codec::KTX2::Supercompression::Zstd,
+            zstd_level: bad_level
+          )
+        end
+      end
+
+      # 2D mipmapped RGBA8 via unified encode_gpu_container / decode_container
+      ktx_bytes = Luster.encode_gpu_container(
+        mips,
+        format: Luster::Format::KTX2,
+        pixel_format: Luster::GPUPixelFormat::RGBA8Unorm,
+        supercompression: Luster::Codec::KTX2::Supercompression::Zstd
+      )
+      info = Luster.inspect(ktx_bytes)
+      info.supercompression.should eq("zstd")
+      info.mip_levels.should eq(5)
+
+      decoded = Luster.decode_container(ktx_bytes)
+      decoded.supercompression.should eq(Luster::Codec::KTX2::Supercompression::Zstd)
+      decoded.level_count.should eq(5)
+      16.times do |row|
+        16.times do |col|
+          er, eg, eb, ea = img.pixel(col, row)
+          ar, ag, ab, aa = decoded.base_image.pixel(col, row)
+          ar.should be_close(er, 0.01_f32)
+          ag.should be_close(eg, 0.01_f32)
+          ab.should be_close(eb, 0.01_f32)
+          aa.should be_close(ea, 0.01_f32)
+        end
+      end
+
+      # 6-face RGBA16F cubemap round-trip
+      faces = Array(Luster::Image).new(6) do |face_idx|
+        Luster::Image.solid(4, 4, (face_idx + 1) * 0.25_f32, 0.5_f32, 1.0_f32, 1.0_f32, Luster::ColorSpace::HDR)
+      end
+      cube_bytes = Luster.encode_gpu_container(
+        Luster::Cubemap.new(faces),
+        format: Luster::Format::KTX2,
+        pixel_format: Luster::GPUPixelFormat::RGBA16F,
+        supercompression: Luster::Codec::KTX2::Supercompression::Zstd
+      )
+      cube_decoded = Luster.decode_container(cube_bytes)
+      cube_decoded.cubemap?.should be_true
+      6.times do |face_idx|
+        cube_decoded.cubemap[face_idx].pixel(1, 1)[0].should be_close((face_idx + 1) * 0.25_f32, 0.01_f32)
+      end
+
+      # Decompression bomb guard: 64-byte zstd stream stuffed into a 2x2 RGBA8 (16-byte) mip slot
+      small = Luster.encode_gpu_container(
+        [Luster::Image.solid(2, 2, 1.0_f32, 0.5_f32, 0.25_f32, 1.0_f32, Luster::ColorSpace::Linear)],
+        format: Luster::Format::KTX2,
+        pixel_format: Luster::GPUPixelFormat::RGBA8Unorm,
+        supercompression: Luster::Codec::KTX2::Supercompression::Zstd
+      )
+      bomb_zst = IO::Memory.new
+      Process.run(zstd_bin, ["-q", "-c", "-3"], input: IO::Memory.new(Bytes.new(64, 0xAA_u8)), output: bomb_zst)
+      bomb_payload = bomb_zst.to_slice
+      lvl0_off = IO::ByteFormat::LittleEndian.decode(UInt64, small[80, 8]).to_i32
+      rebuilt = IO::Memory.new
+      rebuilt.write(small[0, lvl0_off])
+      rebuilt.write(bomb_payload)
+      bomb_ktx = rebuilt.to_slice
+      IO::ByteFormat::LittleEndian.encode(bomb_payload.size.to_u64, bomb_ktx[88, 8])
+      expect_raises(Luster::FormatError) { Luster::Codec::KTX2.decode(bomb_ktx) }
+    end
+  end
 end

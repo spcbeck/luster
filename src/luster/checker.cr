@@ -144,15 +144,18 @@ module Luster
         files.each_with_index { |path, idx| queue.send({idx, path}) }
         queue.close
 
+        inner_limit = Parallel.inner_workers_for(worker_count)
         worker_count.times do
           spawn do
-            while item = queue.receive?
-              idx, path = item
-              begin
-                vram_bytes, file_issues = check_single_file(path, config)
-                done.send({idx, vram_bytes, file_issues, nil})
-              rescue ex : Exception
-                done.send({idx, 0_i64, nil, ex})
+            Parallel.with_max_workers(inner_limit) do
+              while item = queue.receive?
+                idx, path = item
+                begin
+                  vram_bytes, file_issues = check_single_file(path, config)
+                  done.send({idx, vram_bytes, file_issues, nil})
+                rescue ex : Exception
+                  done.send({idx, 0_i64, nil, ex})
+                end
               end
             end
           end

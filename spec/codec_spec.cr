@@ -765,4 +765,65 @@ describe Luster::Codec do
       Luster::ColorSpace.srgb_u16_to_linear(v).should be_close(expected, 1e-6_f32)
     end
   end
+
+  it "round-trips 8-bit and 16-bit RGB/RGBA PNGs across all PngCompression presets" do
+    opaque = Luster::Image.new(17, 13, Luster::ColorSpace::SRGB)
+    alpha_img = Luster::Image.new(17, 13, Luster::ColorSpace::Linear)
+    13.times do |y|
+      17.times do |x|
+        r = x.to_f32 / 16.0_f32
+        g = y.to_f32 / 12.0_f32
+        b = ((x + y) % 16).to_f32 / 15.0_f32
+        opaque.set_pixel(x, y, r, g, b, 1.0_f32)
+        alpha_img.set_pixel(x, y, r, g, b, (x.even? ? 0.4_f32 : 0.9_f32))
+      end
+    end
+
+    [
+      Luster::PngCompression::None,
+      Luster::PngCompression::Fast,
+      Luster::PngCompression::Default,
+      Luster::PngCompression::Best,
+    ].each do |preset|
+      # 8-bit opaque RGB
+      bytes_rgb8 = Luster.encode(opaque, format: Luster::Format::PNG, bit_depth: 8, png_compression: preset)
+      info_rgb8 = Luster.inspect(bytes_rgb8)
+      info_rgb8.channels.should eq(3)
+      info_rgb8.has_alpha?.should be_false
+      CrImage::PNG.read(IO::Memory.new(bytes_rgb8)).bounds.width.should eq(17)
+      dec_rgb8 = Luster.decode(bytes_rgb8, color_space: Luster::ColorSpace::SRGB)
+      r, g, b, a = dec_rgb8.pixel(10, 7)
+      or, og, ob, _ = opaque.pixel(10, 7)
+      r.should be_close(or, 0.01_f32)
+      g.should be_close(og, 0.01_f32)
+      b.should be_close(ob, 0.01_f32)
+      a.should eq(1.0_f32)
+
+      # 8-bit transparent RGBA
+      bytes_rgba8 = Luster.encode(alpha_img, format: Luster::Format::PNG, bit_depth: 8, png_compression: preset)
+      info_rgba8 = Luster.inspect(bytes_rgba8)
+      info_rgba8.channels.should eq(4)
+      info_rgba8.has_alpha?.should be_true
+      dec_rgba8 = Luster.decode(bytes_rgba8, color_space: Luster::ColorSpace::Linear)
+      ar, ag, ab, aa = dec_rgba8.pixel(4, 5)
+      er, eg, eb, ea = alpha_img.pixel(4, 5)
+      ar.should be_close(er, 0.005_f32)
+      ag.should be_close(eg, 0.005_f32)
+      ab.should be_close(eb, 0.005_f32)
+      aa.should be_close(ea, 0.005_f32)
+
+      # 16-bit RGBA
+      bytes_rgba16 = Luster.encode(alpha_img, format: Luster::Format::PNG, bit_depth: 16, png_compression: preset)
+      info_rgba16 = Luster.inspect(bytes_rgba16)
+      info_rgba16.bit_depth.should eq(16)
+      info_rgba16.channels.should eq(4)
+      dec_rgba16 = Luster.decode(bytes_rgba16, color_space: Luster::ColorSpace::Linear)
+      r16, g16, b16, a16 = dec_rgba16.pixel(5, 9)
+      er16, eg16, eb16, ea16 = alpha_img.pixel(5, 9)
+      r16.should be_close(er16, 1e-4_f32)
+      g16.should be_close(eg16, 1e-4_f32)
+      b16.should be_close(eb16, 1e-4_f32)
+      a16.should be_close(ea16, 1e-4_f32)
+    end
+  end
 end

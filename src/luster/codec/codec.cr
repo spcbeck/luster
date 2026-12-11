@@ -2,6 +2,7 @@ require "json"
 require "./binary"
 require "./tga"
 require "./crimage"
+require "./png"
 require "./webp"
 require "./hdr"
 require "./ktx2"
@@ -178,6 +179,79 @@ module Luster
       end
     end
 
+    def self.decode_channel(
+      bytes : Bytes,
+      selector : Transforms::Pack::ChannelSelector,
+      color_space : ColorSpace = ColorSpace::Linear,
+      format : Format? = nil,
+      filename : String? = nil,
+    ) : {Int32, Int32, Slice(Float32)}
+      fmt = format || Format.detect(bytes, filename)
+      if fmt.png? || fmt.jpeg?
+        cr_img = CrImageAdapter.decode_raw(bytes, fmt)
+        return CrImageAdapter.extract_channel(cr_img, selector, color_space)
+      end
+
+      img = decode(bytes, color_space, fmt, filename)
+      total = img.width * img.height
+      buf = Slice(Float32).new(total, 0.0_f32)
+      pix_ptr = img.pixels.to_unsafe
+      buf_ptr = buf.to_unsafe
+      i = 0
+      case selector
+      in Transforms::Pack::ChannelSelector::R
+        while i < total
+          buf_ptr[i] = pix_ptr[i * 4].clamp(0.0_f32, 1.0_f32)
+          i += 1
+        end
+      in Transforms::Pack::ChannelSelector::G
+        while i < total
+          buf_ptr[i] = pix_ptr[i * 4 + 1].clamp(0.0_f32, 1.0_f32)
+          i += 1
+        end
+      in Transforms::Pack::ChannelSelector::B
+        while i < total
+          buf_ptr[i] = pix_ptr[i * 4 + 2].clamp(0.0_f32, 1.0_f32)
+          i += 1
+        end
+      in Transforms::Pack::ChannelSelector::A
+        while i < total
+          buf_ptr[i] = pix_ptr[i * 4 + 3].clamp(0.0_f32, 1.0_f32)
+          i += 1
+        end
+      in Transforms::Pack::ChannelSelector::Luma
+        while i < total
+          base = i * 4
+          buf_ptr[i] = ColorSpace.luma(pix_ptr[base], pix_ptr[base + 1], pix_ptr[base + 2]).clamp(0.0_f32, 1.0_f32)
+          i += 1
+        end
+      end
+      {img.width, img.height, buf}
+    end
+
+    def self.decode_channel_into(
+      bytes : Bytes,
+      dst_pix : Slice(Float32),
+      dst_offset : Int32,
+      expected_w : Int32,
+      expected_h : Int32,
+      selector : Transforms::Pack::ChannelSelector,
+      invert : Bool = false,
+      color_space : ColorSpace = ColorSpace::Linear,
+      format : Format? = nil,
+      filename : String? = nil,
+    ) : Bool
+      fmt = format || Format.detect(bytes, filename)
+      return false unless fmt.png? || fmt.jpeg?
+
+      cr_img = CrImageAdapter.decode_raw(bytes, fmt)
+      bounds = cr_img.bounds
+      return false unless bounds.width == expected_w && bounds.height == expected_h
+
+      CrImageAdapter.extract_channel_into(cr_img, dst_pix, dst_offset, selector, invert, color_space)
+      true
+    end
+
     def self.decode(io : IO, color_space : ColorSpace? = nil, format : Format? = nil, filename : String? = nil) : Image
       bytes = io.getb_to_end
       decode(bytes, color_space, format, filename)
@@ -199,6 +273,7 @@ module Luster
       quality : Int32 = 90,
       bit_depth : Int32 = 8,
       lossless : Bool? = nil,
+      png_compression : PngCompression = PngCompression::Default,
     ) : Nil
       validate_bit_depth(format, bit_depth)
 
@@ -211,7 +286,9 @@ module Luster
         KTX2.encode(image, io)
       in Format::DDS
         DDS.encode(image, io)
-      in Format::PNG, Format::JPEG
+      in Format::PNG
+        PNG.encode(image, io, bit_depth: bit_depth, compression: png_compression)
+      in Format::JPEG
         CrImageAdapter.encode(image, io, format, quality, bit_depth)
       in Format::WebP
         WebP.encode(image, io, quality, lossless)
@@ -224,9 +301,10 @@ module Luster
       quality : Int32 = 90,
       bit_depth : Int32 = 8,
       lossless : Bool? = nil,
+      png_compression : PngCompression = PngCompression::Default,
     ) : Bytes
       io = IO::Memory.new
-      encode(image, io, format, quality, bit_depth, lossless)
+      encode(image, io, format, quality, bit_depth, lossless, png_compression)
       io.to_slice
     end
 

@@ -40,8 +40,10 @@ module Luster
       property pixel_format : GPUPixelFormat?
       property supercompression : Codec::KTX2::Supercompression
       property ktx2_mode : Ktx2Mode?
+      property? ktx2_rdo : Bool
       property bit_depth : Int32
       property lossless : Bool?
+      property png_compression : PngCompression
       property? include_unmatched : Bool
 
       def initialize(
@@ -68,8 +70,10 @@ module Luster
         @pixel_format : GPUPixelFormat? = nil,
         @supercompression : Codec::KTX2::Supercompression = Codec::KTX2::Supercompression::None,
         @ktx2_mode : Ktx2Mode? = nil,
+        @ktx2_rdo : Bool = true,
         @bit_depth : Int32 = 8,
         @lossless : Bool? = nil,
+        @png_compression : PngCompression = PngCompression::Default,
         @include_unmatched : Bool = false,
       )
       end
@@ -136,8 +140,10 @@ module Luster
           io << "|pixel_format=" << (@pixel_format.try(&.label) || "")
           io << "|supercompression=" << @supercompression.label
           io << "|ktx2_mode=" << (@ktx2_mode.try(&.label) || "")
+          io << "|ktx2_rdo=" << @ktx2_rdo
           io << "|bit_depth=" << @bit_depth
           io << "|lossless=" << (@lossless.nil? ? "" : @lossless)
+          io << "|png_compression=" << @png_compression.label
           io << "|include_unmatched=" << @include_unmatched
         end
       end
@@ -165,8 +171,10 @@ module Luster
       property pixel_format : GPUPixelFormat?
       property supercompression : Codec::KTX2::Supercompression?
       property ktx2_mode : Ktx2Mode?
+      property ktx2_rdo : Bool?
       property bit_depth : Int32?
       property lossless : Bool?
+      property png_compression : PngCompression?
       property include_unmatched : Bool?
 
       def initialize(
@@ -190,8 +198,10 @@ module Luster
         @pixel_format : GPUPixelFormat? = nil,
         @supercompression : Codec::KTX2::Supercompression? = nil,
         @ktx2_mode : Ktx2Mode? = nil,
+        @ktx2_rdo : Bool? = nil,
         @bit_depth : Int32? = nil,
         @lossless : Bool? = nil,
+        @png_compression : PngCompression? = nil,
         @include_unmatched : Bool? = nil,
       )
       end
@@ -207,7 +217,9 @@ module Luster
         str = @strict
         mps = @mips
         sc = @supercompression
+        rdo = @ktx2_rdo
         bd = @bit_depth
+        pc = @png_compression
         iu = @include_unmatched
 
         CookOptions.new(
@@ -234,8 +246,10 @@ module Luster
           pixel_format: @pixel_format,
           supercompression: sc.nil? ? Codec::KTX2::Supercompression::None : sc,
           ktx2_mode: @ktx2_mode,
+          ktx2_rdo: rdo.nil? ? true : rdo,
           bit_depth: bd.nil? ? 8 : bd,
           lossless: @lossless,
+          png_compression: pc.nil? ? PngCompression::Default : pc,
           include_unmatched: iu.nil? ? false : iu
         )
       end
@@ -481,7 +495,8 @@ module Luster
             is_normal: normal_map,
             quality: options.quality,
             gen_mips: options.mips?,
-            atomic: atomic
+            atomic: atomic,
+            rdo: options.ktx2_rdo?
           )
         elsif options.format.gpu_container?
           levels = if options.mips?
@@ -514,25 +529,26 @@ module Luster
             quality: options.quality,
             bit_depth: options.bit_depth,
             lossless: options.lossless,
-            atomic: atomic
+            atomic: atomic,
+            png_compression: options.png_compression
           )
         end
       end
 
       private def self.pack_orm_from_set(set : Set, options : CookOptions, warnings : Array(String), max_size : Int32?) : Image
-        ao = set[Slot::AO].try { |path| Luster.read(path, color_space: ColorSpace::Linear) }
-        rough = set[Slot::Roughness].try { |path| Luster.read(path, color_space: ColorSpace::Linear) }
-        gloss = rough ? nil : set[Slot::Glossiness].try { |path| Luster.read(path, color_space: ColorSpace::Linear) }
+        ao = set[Slot::AO]
+        rough = set[Slot::Roughness]
+        gloss = rough ? nil : set[Slot::Glossiness]
         if rough && set[Slot::Glossiness]
           warnings << "Set '#{set.name}' has both roughness and glossiness maps; using roughness"
         end
-        metal = set[Slot::Metallic].try { |path| Luster.read(path, color_space: ColorSpace::Linear) }
+        metal = set[Slot::Metallic]
 
-        Transforms::Pack.orm(
-          ao: ao,
-          roughness: rough,
-          glossiness: gloss,
-          metallic: metal,
+        Transforms::Pack.orm_files(
+          ao_path: ao,
+          roughness_path: rough,
+          glossiness_path: gloss,
+          metallic_path: metal,
           max_size: max_size,
           strict: options.strict?,
           warnings: warnings,

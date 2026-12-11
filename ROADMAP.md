@@ -1,6 +1,6 @@
-# Luster Optional Backlog (Post-v0.5.0)
+# Luster Optional Backlog (Post-v0.9.0)
 
-`luster` v0.5.0 is feature-complete for its core Godot 4, glTF 2.0, `facet`, and `geode` texture pipeline (linear `Float32` processing, PBR packing, normal map ops, mipmaps, equirectangular/cubemap conversions, 16-bit PNG, TGA/HDR/KTX2/DDS codecs, and `Bytes`/`IO` container APIs).
+`luster` v0.9.0 covers the core Godot 4, glTF 2.0, `facet`, and `geode` texture pipeline: linear `Float32` processing, multi-core `-Dexecution_context` scaling, streaming single-channel ORM packing, streaming PNG presets (`default`/`fast`/`best`/`none`), normal map ops, mipmaps, equirectangular/cubemap conversions, 16-bit PNG, TGA/HDR/KTX2/DDS codecs, optional BasisU KTX2 delegation (`--ktx2-mode`, `--no-rdo`), semantic PBR linting, incremental `cook` caching, and `Bytes`/`IO` container APIs.
 
 The items below are **only worth adding if an actual workflow requires them**, ranked from highest to lowest overall impact.
 
@@ -8,7 +8,7 @@ The items below are **only worth adding if an actual workflow requires them**, r
 
 | Rank | Capability | Impact | Effort | Primary Trigger |
 | --- | --- | --- | --- | --- |
-| 1 | GPU Block Compression (`BCn` / `ETC2` / `ASTC` / `KHR_texture_basisu`) | High (workflow-dependent) | High | Shipping pre-compressed `.ktx2`/`.dds` directly inside `.glb` or non-Godot runtimes |
+| 1 | Native Pure-Crystal GPU Block Encoders (`BCn` / `ASTC` & DDS BCn) | High (workflow-dependent) | High | Shipping pre-compressed `.dds`/`.ktx2` without external `basisu`/`toktx` binaries |
 | 2 | OpenEXR (`.exr`) Codec | High (for HDR / DCC workflows) | Medium | Precision float16/float32 HDRIs, displacement/heightmaps, or alpha/negative float data |
 | 3 | 2D Utility Ops (`unpack`, `crop`/`pad`/`flip`/`rotate`, Atlas Packing) | Medium–High | Low–Medium | Splitting packed ORM textures back out, decal/trim cleanup, or sprite/sheet atlasing |
 | 4 | Advanced PBR Mip & IBL Baking | Medium | Medium | Shipping pre-mipmapped specular maps or custom offline IBL cubemaps |
@@ -16,16 +16,15 @@ The items below are **only worth adding if an actual workflow requires them**, r
 
 ---
 
-## 1. GPU Block Compression (`BCn` / `ETC2` / `ASTC` / `KHR_texture_basisu`)
+## 1. Native Pure-Crystal GPU Block Encoders (`BCn` / `ASTC` & DDS BCn)
 
-- **Impact:** High (if delivering pre-compressed assets directly to runtime) | **Effort:** High
-- **Current state:** `luster` inspects compressed KTX2/DDS container headers and VRAM footprints, but only reads/writes uncompressed pixel formats (`RGBA8`, `RGBA16F`, `RGBA32F`).
+- **Impact:** High (if delivering pre-compressed assets without external CLI tools) | **Effort:** High
+- **Current state:** `luster` inspects compressed KTX2/DDS container headers and VRAM footprints, natively reads/writes uncompressed pixel formats (`RGBA8`, `RGBA16F`, `RGBA32F`, optional level-4 parallel ZLIB or optional `zstd` CLI Zstandard), and already supports BasisU UASTC/ETC1S `.ktx2` output (`--ktx2-mode auto|uastc|etc1s`, `--no-rdo`) by delegating to whichever of `toktx`, `basisu`, `ktx`, or `facet` is on `PATH`.
 - **When it's worth building:**
-  - `facet` needs to emit `.glb` files using `KHR_texture_basisu` (UASTC / ETC1S in `.ktx2`) for web or custom engines.
-  - A pipeline bypasses Godot's importer and needs runtime-ready BC7/BC5/BC6H `.dds` or `.ktx2` files.
+  - Pipelines need zero-external-tool native `BC1`–`BC7` / `BC6H` `.dds` or `.ktx2` emission inside a single binary without installing `basisu`/`toktx`.
 - **When it's not needed:**
-  - Targeting Godot 4's standard asset import pipeline, where Godot already performs BC7/ETC2/ASTC VRAM compression on import from PNG, HDR, or uncompressed KTX2.
-- **Design tradeoff:** Pure-Crystal encoders are feasible for simpler block formats (`BC1`, `BC4`, `BC5`, `BC6H`), whereas high-quality `BC7`, `ASTC`, and `BasisU` (`ETC1S`/`UASTC`) are large/compute-heavy and would likely warrant an optional external CLI wrapper (`toktx` / `basisu`) to preserve `luster`'s zero-C-dependency default build.
+  - Targeting Godot 4's importer (which compiles BC7/ETC2/ASTC from PNG, HDR, or uncompressed KTX2) or workflows where delegating KTX2 UASTC/ETC1S to `basisu`/`toktx` is acceptable.
+- **Design tradeoff:** Pure-Crystal encoders are feasible for simpler block formats (`BC1`, `BC4`, `BC5`, `BC6H`), whereas native `BC7`/`ASTC` require substantial compute and lookup infrastructure compared to external `basisu`/`toktx`.
 
 ## 2. OpenEXR (`.exr`) Codec
 
@@ -39,10 +38,9 @@ The items below are **only worth adding if an actual workflow requires them**, r
 
 - **Impact:** Medium–High | **Effort:** Low–Medium
 - **Current state:** Channel packing (`pack`), resize, alpha bleed, normal map ops, and mip/cubemap transforms exist; splitting, cropping/rotating, and atlas packing do not.
-- **Candidates (can be added independently):**
+- **Candidates (can be added independently; note that 2D sprite/sheet atlas packing is already covered by the sibling `strata` tool):**
   - **`unpack`:** Split packed `ORM` or custom multi-channel textures back into grayscale/color maps (useful when editing or re-cooking packed `.glb` textures via `facet`).
-  - **`crop` / `pad` / `flip` / `rotate`:** Deterministic pixel/tile trimming, POT padding, orientation fixes, and decal cleanup.
-  - **Texture atlas / sprite-sheet packing:** Bin-packing decals, UI icons, or foliage cards with JSON/metadata coordinates.
+  - **`crop` / `pad` / `flip` / `rotate`:** Deterministic pixel/tile trimming, POT padding, orientation fixes, and decal cleanup for PBR materials.
 - **Architecture fit:** Cleanly implementable as standalone `Luster::Transforms::*` modules plus matching CLI subcommands with minimal cross-cutting impact.
 
 ## 4. Advanced PBR Mip & IBL Baking

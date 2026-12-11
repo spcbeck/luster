@@ -138,4 +138,17 @@ describe Luster::Transforms::Sky do
     hdr.color_space.should eq(Luster::ColorSpace::SRGB)
     hdr.pixel(0, 0)[0].should be_close(8.0_f32 / 9.0_f32, 1e-4_f32)
   end
+
+  it "converts and mipmaps 64x64 cubemap faces accurately across parallel workers" do
+    equi = directional_equirect(256, 128)
+    cmap = Luster::Transforms::Sky.equirect_to_cubemap(equi, face_size: 64)
+    cmap.face_size.should eq(64)
+
+    mips = Luster::Transforms::Mips.generate_cubemap(cmap)
+    mips.size.should eq(7)
+    mips[0].size.should eq(6)
+    mips[0][0].pixel(32, 32)[0].should be_close(1.7_f32, 0.05_f32)
+    mips[0][2].pixel(32, 32)[1].should be_close(1.7_f32, 0.05_f32)
+    mips[6][5].width.should eq(1)
+  end
 end

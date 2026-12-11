@@ -20,12 +20,19 @@ module Luster
       def self.flip_y!(image : Image) : Image
         image.color_space = ColorSpace::Linear
         pix = image.pixels
-        total = image.width * image.height
-        i = 0
-        while i < total
-          idx = i * 4
-          pix[idx + 1] = 1.0_f32 - pix[idx + 1]
-          i += 1
+        w = image.width
+        h = image.height
+        pix_ptr = pix.to_unsafe
+        min_rows = (w.to_i64 * h.to_i64 >= 262_144_i64) ? 64 : Int32::MAX
+
+        Parallel.each_row_chunk(h, min_rows: min_rows) do |y_start, y_end|
+          i = y_start * w
+          stop = y_end * w
+          while i < stop
+            idx = i * 4
+            pix_ptr[idx + 1] = 1.0_f32 - pix_ptr[idx + 1]
+            i += 1
+          end
         end
         image
       end
@@ -41,15 +48,22 @@ module Luster
       def self.renormalize!(image : Image) : Image
         image.color_space = ColorSpace::Linear
         pix = image.pixels
-        total = image.width * image.height
-        i = 0
-        while i < total
-          idx = i * 4
-          nx, ny, nz = unpack_and_normalize(pix[idx], pix[idx + 1], pix[idx + 2])
-          pix[idx] = nx * 0.5_f32 + 0.5_f32
-          pix[idx + 1] = ny * 0.5_f32 + 0.5_f32
-          pix[idx + 2] = nz * 0.5_f32 + 0.5_f32
-          i += 1
+        w = image.width
+        h = image.height
+        pix_ptr = pix.to_unsafe
+        min_rows = (w.to_i64 * h.to_i64 >= 262_144_i64) ? 64 : Int32::MAX
+
+        Parallel.each_row_chunk(h, min_rows: min_rows) do |y_start, y_end|
+          i = y_start * w
+          stop = y_end * w
+          while i < stop
+            idx = i * 4
+            nx, ny, nz = unpack_and_normalize(pix_ptr[idx], pix_ptr[idx + 1], pix_ptr[idx + 2])
+            pix_ptr[idx] = nx * 0.5_f32 + 0.5_f32
+            pix_ptr[idx + 1] = ny * 0.5_f32 + 0.5_f32
+            pix_ptr[idx + 2] = nz * 0.5_f32 + 0.5_f32
+            i += 1
+          end
         end
         image
       end
@@ -71,44 +85,56 @@ module Luster
         h = image.height
         heights = Slice(Float32).new(w * h, 0.0_f32)
         src = image.pixels
+        src_ptr = src.to_unsafe
+        heights_ptr = heights.to_unsafe
+        min_rows = (w.to_i64 * h.to_i64 >= 262_144_i64) ? 64 : Int32::MAX
 
-        (w * h).times do |i|
-          idx = i * 4
-          heights[i] = ColorSpace.luma(src[idx], src[idx + 1], src[idx + 2])
+        Parallel.each_row_chunk(h, min_rows: min_rows) do |y_start, y_end|
+          i = y_start * w
+          stop = y_end * w
+          while i < stop
+            idx = i * 4
+            heights_ptr[i] = ColorSpace.luma(src_ptr[idx], src_ptr[idx + 1], src_ptr[idx + 2])
+            i += 1
+          end
         end
 
         out = Image.new(w, h, ColorSpace::Linear)
         dst = out.pixels
         scharr = filter.scharr?
 
-        h.times do |y|
-          interior_y = y > 0 && y < h - 1
-          if interior_y && w >= 3
-            row_prev = (y - 1) * w
-            row_curr = y * w
-            row_next = (y + 1) * w
+        Parallel.each_row_chunk(h, min_rows: min_rows) do |y_start, y_end|
+          y = y_start
+          while y < y_end
+            interior_y = y > 0 && y < h - 1
+            if interior_y && w >= 3
+              row_prev = (y - 1) * w
+              row_curr = y * w
+              row_next = (y + 1) * w
 
-            write_sampled_height_normal(dst, heights, w, h, 0, y, strength, wrap, scharr)
+              write_sampled_height_normal(dst, heights, w, h, 0, y, strength, wrap, scharr)
 
-            x = 1
-            while x < w - 1
-              tl = heights.unsafe_fetch(row_prev + x - 1)
-              tm = heights.unsafe_fetch(row_prev + x)
-              tr = heights.unsafe_fetch(row_prev + x + 1)
-              ml = heights.unsafe_fetch(row_curr + x - 1)
-              mr = heights.unsafe_fetch(row_curr + x + 1)
-              bl = heights.unsafe_fetch(row_next + x - 1)
-              bm = heights.unsafe_fetch(row_next + x)
-              br = heights.unsafe_fetch(row_next + x + 1)
-              write_height_normal(dst, row_curr + x, tl, tm, tr, ml, mr, bl, bm, br, strength, scharr)
-              x += 1
+              x = 1
+              while x < w - 1
+                tl = heights_ptr[row_prev + x - 1]
+                tm = heights_ptr[row_prev + x]
+                tr = heights_ptr[row_prev + x + 1]
+                ml = heights_ptr[row_curr + x - 1]
+                mr = heights_ptr[row_curr + x + 1]
+                bl = heights_ptr[row_next + x - 1]
+                bm = heights_ptr[row_next + x]
+                br = heights_ptr[row_next + x + 1]
+                write_height_normal(dst, row_curr + x, tl, tm, tr, ml, mr, bl, bm, br, strength, scharr)
+                x += 1
+              end
+
+              write_sampled_height_normal(dst, heights, w, h, w - 1, y, strength, wrap, scharr)
+            else
+              w.times do |x|
+                write_sampled_height_normal(dst, heights, w, h, x, y, strength, wrap, scharr)
+              end
             end
-
-            write_sampled_height_normal(dst, heights, w, h, w - 1, y, strength, wrap, scharr)
-          else
-            w.times do |x|
-              write_sampled_height_normal(dst, heights, w, h, x, y, strength, wrap, scharr)
-            end
+            y += 1
           end
         end
 
@@ -133,51 +159,56 @@ module Luster
           detail_img = Resize.call(detail_img, width: base.width, height: base.height, normal_map: true)
         end
 
-        out = Image.new(base.width, base.height, ColorSpace::Linear)
-        b_pix = base.pixels
-        d_pix = detail_img.pixels
-        o_pix = out.pixels
-        total = base.width * base.height
+        w = base.width
+        h = base.height
+        out = Image.new(w, h, ColorSpace::Linear)
+        b_ptr = base.pixels.to_unsafe
+        d_ptr = detail_img.pixels.to_unsafe
+        o_ptr = out.pixels.to_unsafe
+        min_rows = (w.to_i64 * h.to_i64 >= 262_144_i64) ? 64 : Int32::MAX
 
-        i = 0
-        while i < total
-          idx = i * 4
+        Parallel.each_row_chunk(h, min_rows: min_rows) do |y_start, y_end|
+          i = y_start * w
+          stop = y_end * w
+          while i < stop
+            idx = i * 4
 
-          n1x, n1y, n1z = unpack_and_normalize(b_pix[idx], b_pix[idx + 1], b_pix[idx + 2])
-          n2x, n2y, n2z = unpack_and_normalize(d_pix[idx], d_pix[idx + 1], d_pix[idx + 2], xy_scale: strength)
+            n1x, n1y, n1z = unpack_and_normalize(b_ptr[idx], b_ptr[idx + 1], b_ptr[idx + 2])
+            n2x, n2y, n2z = unpack_and_normalize(d_ptr[idx], d_ptr[idx + 1], d_ptr[idx + 2], xy_scale: strength)
 
-          tx = n1x
-          ty = n1y
-          tz = n1z + 1.0_f32
+            tx = n1x
+            ty = n1y
+            tz = n1z + 1.0_f32
 
-          ux = -n2x
-          uy = -n2y
-          uz = n2z
+            ux = -n2x
+            uy = -n2y
+            uz = n2z
 
-          if tz.abs < 1e-6_f32
-            rx, ry, rz = n1x, n1y, n1z
-          else
-            dot_tu = tx * ux + ty * uy + tz * uz
-            scale = dot_tu / tz
-            rx = tx * scale - ux
-            ry = ty * scale - uy
-            rz = tz * scale - uz
-            r_len = Math.sqrt(rx * rx + ry * ry + rz * rz)
-            if r_len < 1e-6_f32
-              rx, ry, rz = 0.0_f32, 0.0_f32, 1.0_f32
+            if tz.abs < 1e-6_f32
+              rx, ry, rz = n1x, n1y, n1z
             else
-              r_inv = 1.0_f32 / r_len
-              rx *= r_inv
-              ry *= r_inv
-              rz *= r_inv
+              dot_tu = tx * ux + ty * uy + tz * uz
+              scale = dot_tu / tz
+              rx = tx * scale - ux
+              ry = ty * scale - uy
+              rz = tz * scale - uz
+              r_len = Math.sqrt(rx * rx + ry * ry + rz * rz)
+              if r_len < 1e-6_f32
+                rx, ry, rz = 0.0_f32, 0.0_f32, 1.0_f32
+              else
+                r_inv = 1.0_f32 / r_len
+                rx *= r_inv
+                ry *= r_inv
+                rz *= r_inv
+              end
             end
-          end
 
-          o_pix[idx] = rx * 0.5_f32 + 0.5_f32
-          o_pix[idx + 1] = ry * 0.5_f32 + 0.5_f32
-          o_pix[idx + 2] = rz * 0.5_f32 + 0.5_f32
-          o_pix[idx + 3] = b_pix[idx + 3]
-          i += 1
+            o_ptr[idx] = rx * 0.5_f32 + 0.5_f32
+            o_ptr[idx + 1] = ry * 0.5_f32 + 0.5_f32
+            o_ptr[idx + 2] = rz * 0.5_f32 + 0.5_f32
+            o_ptr[idx + 3] = b_ptr[idx + 3]
+            i += 1
+          end
         end
 
         out

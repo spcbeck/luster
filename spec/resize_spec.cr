@@ -86,4 +86,22 @@ describe Luster::Transforms::Resize do
     up.pixel(1, 6)[0].should be > 10.0_f32
     up.pixel(10, 6)[1].should be_close(4.5_f32, 1e-3_f32)
   end
+
+  it "caps inner Parallel worker count and restores previous limit even on exception" do
+    Luster::Parallel.inner_workers_for(4).should be >= 1
+    before = Luster::Parallel.worker_count(8)
+
+    Luster::Parallel.with_max_workers(1) do
+      Luster::Parallel.worker_count(8).should eq(1)
+    end
+    Luster::Parallel.worker_count(8).should eq(before)
+
+    expect_raises(RuntimeError, "boom") do
+      Luster::Parallel.with_max_workers(1) do
+        Luster::Parallel.worker_count(8).should eq(1)
+        raise RuntimeError.new("boom")
+      end
+    end
+    Luster::Parallel.worker_count(8).should eq(before)
+  end
 end

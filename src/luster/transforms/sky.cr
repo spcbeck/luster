@@ -42,30 +42,41 @@ module Luster
         raise ValidationError.new("Cubemap face_size must be positive (got #{size})") if size <= 0
 
         cs = equirect.color_space
-        faces = Array(Image).new(6) do |face_idx|
-          face = Image.new(size, size, cs)
-          dst = face.pixels
-
-          size.times do |y|
-            v_face = ((y.to_f64 + 0.5) / size.to_f64) * 2.0 - 1.0
-            size.times do |x|
-              u_face = ((x.to_f64 + 0.5) / size.to_f64) * 2.0 - 1.0
-              dx, dy, dz = face_uv_to_dir(face_idx, u_face, v_face)
-              eu, ev = dir_to_equirect_uv(dx, dy, dz)
-
-              r, g, b, a = sample_bilinear_equirect(equirect, eu, ev)
-              d_idx = (y * size + x) * 4
-              dst[d_idx] = r
-              dst[d_idx + 1] = g
-              dst[d_idx + 2] = b
-              dst[d_idx + 3] = a
-            end
+        if size < 64 || Parallel.worker_count(6) <= 1
+          faces = Array(Image).new(6) do |face_idx|
+            sample_cubemap_face(equirect, face_idx, size, cs)
           end
-
-          face
+          return Cubemap.new(faces)
         end
 
-        Cubemap.new(faces)
+        parallel_faces = Array(Image?).new(6, nil)
+        Parallel.each_index(6) do |face_idx|
+          parallel_faces[face_idx] = sample_cubemap_face(equirect, face_idx, size, cs)
+        end
+        Cubemap.new(parallel_faces.compact)
+      end
+
+      private def self.sample_cubemap_face(equirect : Image, face_idx : Int32, size : Int32, cs : ColorSpace) : Image
+        face = Image.new(size, size, cs)
+        dst = face.pixels
+
+        size.times do |y|
+          v_face = ((y.to_f64 + 0.5) / size.to_f64) * 2.0 - 1.0
+          size.times do |x|
+            u_face = ((x.to_f64 + 0.5) / size.to_f64) * 2.0 - 1.0
+            dx, dy, dz = face_uv_to_dir(face_idx, u_face, v_face)
+            eu, ev = dir_to_equirect_uv(dx, dy, dz)
+
+            r, g, b, a = sample_bilinear_equirect(equirect, eu, ev)
+            d_idx = (y * size + x) * 4
+            dst[d_idx] = r
+            dst[d_idx + 1] = g
+            dst[d_idx + 2] = b
+            dst[d_idx + 3] = a
+          end
+        end
+
+        face
       end
 
       # Converts a 6-face `Cubemap` to a 2:1 equirectangular panorama (ideal for Godot 4 `PanoramaSkyMaterial`).

@@ -20,6 +20,30 @@ module Luster
         end
       end
 
+      struct FileChannelSpec
+        getter path : String?
+        getter constant : Float32
+        getter selector : ChannelSelector
+        getter? invert : Bool
+
+        def initialize(
+          @path : String? = nil,
+          @constant : Float32 = 0.0_f32,
+          @selector : ChannelSelector = ChannelSelector::Luma,
+          @invert : Bool = false,
+        )
+        end
+
+        def self.constant(value : Float32, invert : Bool = false) : FileChannelSpec
+          clamped = value.clamp(0.0_f32, 1.0_f32)
+          new(path: nil, constant: invert ? (1.0_f32 - clamped) : clamped, selector: ChannelSelector::Luma, invert: false)
+        end
+
+        def self.from_file(path : String, selector : ChannelSelector = ChannelSelector::Luma, invert : Bool = false) : FileChannelSpec
+          new(path: path, constant: 0.0_f32, selector: selector, invert: invert)
+        end
+      end
+
       struct ChannelSource
         getter selector : ChannelSelector
         getter? invert : Bool
@@ -234,6 +258,169 @@ module Luster
         )
       end
 
+      def self.pack_files(
+        r : FileChannelSpec,
+        g : FileChannelSpec,
+        b : FileChannelSpec,
+        a : FileChannelSpec = FileChannelSpec.constant(1.0_f32),
+        width : Int32? = nil,
+        height : Int32? = nil,
+        max_size : Int32? = nil,
+        strict : Bool = false,
+        warnings : Array(String)? = nil,
+        filter : Resize::Filter = Resize::Filter::Lanczos,
+      ) : Image
+        specs = [r, g, b, a]
+        inspected = {} of String => ImageInfo
+        dims = [] of {Int32, Int32}
+
+        specs.each do |spec|
+          if path = spec.path
+            info = inspected[path] ||= Luster.inspect_file(path)
+            dims << {info.width, info.height}
+          end
+        end
+
+        target_w, target_h = resolve_target_dimensions(dims, width, height, max_size, strict, warnings)
+        out = Image.new(target_w, target_h, ColorSpace::Linear)
+        pix = out.pixels
+        total = target_w * target_h
+
+        # Group file-backed channels by expanded path so duplicate references decode only once.
+        grouped = {} of String => Array({Int32, FileChannelSpec, ImageInfo})
+        specs.each_with_index do |spec, ch_offset|
+          if path = spec.path
+            info = inspected[path]
+            abs = File.expand_path(path)
+            (grouped[abs] ||= [] of {Int32, FileChannelSpec, ImageInfo}) << {ch_offset, spec, info}
+          else
+            fill_constant_channel(pix, ch_offset, spec.constant, total)
+          end
+        end
+
+        groups = grouped.values
+        if groups.size == 1
+          fill_grouped_file_channels(pix, groups[0], target_w, target_h, filter)
+        elsif groups.size > 1
+          Parallel.each_index(groups.size, cap_inner: true) do |idx|
+            fill_grouped_file_channels(pix, groups[idx], target_w, target_h, filter)
+          end
+        end
+
+        out
+      end
+
+      def self.orm_files(
+        ao_path : String? = nil,
+        roughness_path : String? = nil,
+        glossiness_path : String? = nil,
+        metallic_path : String? = nil,
+        width : Int32? = nil,
+        height : Int32? = nil,
+        max_size : Int32? = nil,
+        strict : Bool = false,
+        warnings : Array(String)? = nil,
+        filter : Resize::Filter = Resize::Filter::Lanczos,
+      ) : Image
+        if roughness_path && glossiness_path
+          raise ValidationError.new("Cannot specify both roughness and glossiness for ORM packing")
+        end
+
+        r_src = ao_path ? FileChannelSpec.from_file(ao_path, ChannelSelector::Luma) : FileChannelSpec.constant(1.0_f32)
+        g_src = if rp = roughness_path
+                  FileChannelSpec.from_file(rp, ChannelSelector::Luma)
+                elsif gp = glossiness_path
+                  FileChannelSpec.from_file(gp, ChannelSelector::Luma, invert: true)
+                else
+                  FileChannelSpec.constant(1.0_f32)
+                end
+        b_src = metallic_path ? FileChannelSpec.from_file(metallic_path, ChannelSelector::Luma) : FileChannelSpec.constant(0.0_f32)
+
+        pack_files(
+          r: r_src,
+          g: g_src,
+          b: b_src,
+          a: FileChannelSpec.constant(1.0_f32),
+          width: width,
+          height: height,
+          max_size: max_size,
+          strict: strict,
+          warnings: warnings,
+          filter: filter
+        )
+      end
+
+      private def self.fill_constant_channel(pix : Slice(Float32), ch_offset : Int32, val : Float32, total : Int32) : Nil
+        pix_ptr = pix.to_unsafe
+        i = 0
+        while i < total
+          pix_ptr[i * 4 + ch_offset] = val
+          i += 1
+        end
+      end
+
+      private def self.write_scalar_channel(
+        dst_pix : Slice(Float32),
+        dst_offset : Int32,
+        src_chan : Slice(Float32),
+        total : Int32,
+        invert : Bool,
+      ) : Nil
+        dst_ptr = dst_pix.to_unsafe
+        src_ptr = src_chan.to_unsafe
+        i = 0
+        if invert
+          while i < total
+            dst_ptr[i * 4 + dst_offset] = 1.0_f32 - src_ptr[i].clamp(0.0_f32, 1.0_f32)
+            i += 1
+          end
+        else
+          while i < total
+            dst_ptr[i * 4 + dst_offset] = src_ptr[i].clamp(0.0_f32, 1.0_f32)
+            i += 1
+          end
+        end
+      end
+
+      private def self.fill_grouped_file_channels(
+        pix : Slice(Float32),
+        entries : Array({Int32, FileChannelSpec, ImageInfo}),
+        target_w : Int32,
+        target_h : Int32,
+        filter : Resize::Filter,
+      ) : Nil
+        first_path = entries[0][1].path || return
+        info = entries[0][2]
+        bytes = Luster.read_file_bytes(first_path, action: "read")
+        fmt = info.format
+        total = target_w * target_h
+
+        if fmt.png? || fmt.jpeg?
+          cr_img = Codec::CrImageAdapter.decode_raw(bytes, fmt)
+          bounds = cr_img.bounds
+          if bounds.width == target_w && bounds.height == target_h
+            entries.each do |(ch_offset, spec, _)|
+              Codec::CrImageAdapter.extract_channel_into(cr_img, pix, ch_offset, spec.selector, spec.invert?, ColorSpace::Linear)
+            end
+          else
+            entries.each do |(ch_offset, spec, _)|
+              sw, sh, chan = Codec::CrImageAdapter.extract_channel(cr_img, spec.selector, ColorSpace::Linear)
+              resized = Resize.resample_channel(chan, sw, sh, target_w, target_h, filter)
+              write_scalar_channel(pix, ch_offset, resized, total, spec.invert?)
+            end
+          end
+          return
+        end
+
+        img = Codec.decode(bytes, ColorSpace::Linear, fmt, first_path)
+        if img.width != target_w || img.height != target_h
+          img = Resize.call(img, width: target_w, height: target_h, filter: filter)
+        end
+        entries.each do |(ch_offset, spec, _)|
+          fill_channel(pix, ch_offset, ChannelSource.from_image(img, spec.selector, spec.invert?), total)
+        end
+      end
+
       private def self.resolve_target_size(
         images : Array(Image),
         width : Int32?,
@@ -242,7 +429,19 @@ module Luster
         strict : Bool,
         warnings : Array(String)?,
       ) : {Int32, Int32}
-        if images.empty?
+        dims = images.map { |img| {img.width, img.height} }
+        resolve_target_dimensions(dims, width, height, max_size, strict, warnings)
+      end
+
+      private def self.resolve_target_dimensions(
+        dims : Array({Int32, Int32}),
+        width : Int32?,
+        height : Int32?,
+        max_size : Int32?,
+        strict : Bool,
+        warnings : Array(String)?,
+      ) : {Int32, Int32}
+        if dims.empty?
           if w = width
             return {w, height || w}
           elsif h = height
@@ -254,19 +453,18 @@ module Luster
           end
         end
 
-        # Check whether input images themselves disagree before resizing
-        first = images[0]
-        mismatched = images.any? { |img| img.width != first.width || img.height != first.height }
+        first_w, first_h = dims[0]
+        mismatched = dims.any? { |(w, h)| w != first_w || h != first_h }
         if mismatched && strict
-          dims = images.map { |img| "#{img.width}x#{img.height}" }.uniq!.join(", ")
-          raise DimensionMismatchError.new("Mismatched input channel dimensions (#{dims})")
+          dim_labels = dims.map { |(w, h)| "#{w}x#{h}" }.uniq!.join(", ")
+          raise DimensionMismatchError.new("Mismatched input channel dimensions (#{dim_labels})")
         end
 
-        ref_w = images.max_of(&.width)
-        ref_h = images.max_of(&.height)
+        ref_w = dims.max_of(&.[0])
+        ref_h = dims.max_of(&.[1])
         if mismatched && warnings
-          dims = images.map { |img| "#{img.width}x#{img.height}" }.uniq!.join(", ")
-          warnings << "Mismatched channel dimensions (#{dims}); reconciling to target size"
+          dim_labels = dims.map { |(w, h)| "#{w}x#{h}" }.uniq!.join(", ")
+          warnings << "Mismatched channel dimensions (#{dim_labels}); reconciling to target size"
         end
 
         Resize.resolve_dimensions(ref_w, ref_h, width, height, max_size)
