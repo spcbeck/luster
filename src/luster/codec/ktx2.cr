@@ -15,10 +15,11 @@ module Luster
       DEFAULT_ZSTD_LEVEL = 3
 
       enum Supercompression : UInt32
-        None    = 0
-        BasisLZ = 1
-        Zstd    = 2
-        Zlib    = 3
+        None         = 0
+        BasisLZ      = 1
+        Zstd         = 2
+        Zlib         = 3
+        UastcHdr6x6i = 4
 
         def self.parse(str : String) : Supercompression
           case str.strip.downcase
@@ -32,11 +33,12 @@ module Luster
 
         def label : String
           case self
-          when None    then "none"
-          when BasisLZ then "basis_lz"
-          when Zstd    then "zstd"
-          when Zlib    then "zlib"
-          else              "scheme_#{value}"
+          when None         then "none"
+          when BasisLZ      then "basis_lz"
+          when Zstd         then "zstd"
+          when Zlib         then "zlib"
+          when UastcHdr6x6i then "uastc_hdr_6x6i"
+          else                   "scheme_#{value}"
           end
         end
       end
@@ -161,11 +163,30 @@ module Luster
         supercomp_name = Supercompression.from_value?(supercomp_raw).try(&.label) || "scheme_#{supercomp_raw}"
 
         vk_name, channels, bit_depth, has_alpha = describe_vk_format(vk_format, type_size)
-        if vk_format == 0_u32 && dfd_length >= 16_u32 && dfd_offset.to_i64 + 16_i64 <= bytes.size.to_i64
+        if (vk_format == 0_u32 || vk_format == 1000066000_u32 || vk_format == 1000066004_u32) &&
+           dfd_length >= 16_u32 && dfd_offset.to_i64 + 16_i64 <= bytes.size.to_i64
           color_model = bytes[dfd_offset.to_i32 + 12]
           case color_model
           when 163_u8 then vk_name = "BASIS_ETC1S"
           when 166_u8 then vk_name = "BASIS_UASTC"
+          when 167_u8
+            vk_name = "BASIS_UASTC_HDR_4X4"
+            channels = 3
+            bit_depth = 16
+            has_alpha = false
+          when 168_u8
+            vk_name = "BASIS_UASTC_HDR_6X6I"
+            channels = 3
+            bit_depth = 16
+            has_alpha = false
+          when 169_u8
+            vk_name = if dfd_length >= 20_u32 && dfd_offset.to_i64 + 18_i64 <= bytes.size.to_i64
+                        bw = bytes[dfd_offset.to_i32 + 16].to_i32 + 1
+                        bh = bytes[dfd_offset.to_i32 + 17].to_i32 + 1
+                        "BASIS_XUASTC_LDR_#{bw}X#{bh}"
+                      else
+                        "BASIS_XUASTC_LDR"
+                      end
           end
         end
 
@@ -204,8 +225,8 @@ module Luster
           # Supported natively in pure Crystal
         when .zstd?
           zstd_bin = find_zstd_executable(for_decode: true)
-        when .basis_lz?
-          raise FormatError.new("KTX2 BasisLZ supercompression requires external BasisU decoder")
+        when .basis_lz?, .uastc_hdr6x6i?
+          raise FormatError.new("KTX2 #{supercomp.label} supercompression requires external BasisU decoder")
         end
 
         level_index_end = 80_i64 + info.level_count.to_i64 * 24_i64
@@ -646,27 +667,29 @@ module Luster
 
       private def self.describe_vk_format(vk : UInt32, type_size : UInt32) : {String, Int32, Int32, Bool}
         case vk
-        when   0_u32 then {"UNDEFINED", 4, 8, true}
-        when  37_u32 then {"R8G8B8A8_UNORM", 4, 8, true}
-        when  43_u32 then {"R8G8B8A8_SRGB", 4, 8, true}
-        when  44_u32 then {"B8G8R8A8_UNORM", 4, 8, true}
-        when  50_u32 then {"B8G8R8A8_SRGB", 4, 8, true}
-        when  97_u32 then {"R16G16B16A16_SFLOAT", 4, 16, true}
-        when 109_u32 then {"R32G32B32A32_SFLOAT", 4, 32, true}
-        when 131_u32 then {"BC1_RGB_UNORM_BLOCK", 3, 8, false}
-        when 133_u32 then {"BC1_RGBA_UNORM_BLOCK", 4, 8, true}
-        when 137_u32 then {"BC3_UNORM_BLOCK", 4, 8, true}
-        when 139_u32 then {"BC4_UNORM_BLOCK", 1, 8, false}
-        when 141_u32 then {"BC5_UNORM_BLOCK", 2, 8, false}
-        when 145_u32 then {"BC7_UNORM_BLOCK", 4, 8, true}
-        when 146_u32 then {"BC7_SRGB_BLOCK", 4, 8, true}
-        when 147_u32 then {"ETC2_R8G8B8_UNORM_BLOCK", 3, 8, false}
-        when 148_u32 then {"ETC2_R8G8B8_SRGB_BLOCK", 3, 8, false}
-        when 151_u32 then {"ETC2_R8G8B8A8_UNORM_BLOCK", 4, 8, true}
-        when 152_u32 then {"ETC2_R8G8B8A8_SRGB_BLOCK", 4, 8, true}
-        when 157_u32 then {"ASTC_4x4_UNORM_BLOCK", 4, 8, true}
-        when 158_u32 then {"ASTC_4x4_SRGB_BLOCK", 4, 8, true}
-        else              {"VK_FORMAT_#{vk}", 4, Math.max(8, type_size.to_i32 * 8), true}
+        when          0_u32 then {"UNDEFINED", 4, 8, true}
+        when         37_u32 then {"R8G8B8A8_UNORM", 4, 8, true}
+        when         43_u32 then {"R8G8B8A8_SRGB", 4, 8, true}
+        when         44_u32 then {"B8G8R8A8_UNORM", 4, 8, true}
+        when         50_u32 then {"B8G8R8A8_SRGB", 4, 8, true}
+        when         97_u32 then {"R16G16B16A16_SFLOAT", 4, 16, true}
+        when        109_u32 then {"R32G32B32A32_SFLOAT", 4, 32, true}
+        when        131_u32 then {"BC1_RGB_UNORM_BLOCK", 3, 8, false}
+        when        133_u32 then {"BC1_RGBA_UNORM_BLOCK", 4, 8, true}
+        when        137_u32 then {"BC3_UNORM_BLOCK", 4, 8, true}
+        when        139_u32 then {"BC4_UNORM_BLOCK", 1, 8, false}
+        when        141_u32 then {"BC5_UNORM_BLOCK", 2, 8, false}
+        when        145_u32 then {"BC7_UNORM_BLOCK", 4, 8, true}
+        when        146_u32 then {"BC7_SRGB_BLOCK", 4, 8, true}
+        when        147_u32 then {"ETC2_R8G8B8_UNORM_BLOCK", 3, 8, false}
+        when        148_u32 then {"ETC2_R8G8B8_SRGB_BLOCK", 3, 8, false}
+        when        151_u32 then {"ETC2_R8G8B8A8_UNORM_BLOCK", 4, 8, true}
+        when        152_u32 then {"ETC2_R8G8B8A8_SRGB_BLOCK", 4, 8, true}
+        when        157_u32 then {"ASTC_4x4_UNORM_BLOCK", 4, 8, true}
+        when        158_u32 then {"ASTC_4x4_SRGB_BLOCK", 4, 8, true}
+        when 1000066000_u32 then {"ASTC_4x4_SFLOAT_BLOCK", 3, 16, false}
+        when 1000066004_u32 then {"ASTC_6x6_SFLOAT_BLOCK", 3, 16, false}
+        else                     {"VK_FORMAT_#{vk}", 4, Math.max(8, type_size.to_i32 * 8), true}
         end
       end
 
