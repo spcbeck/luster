@@ -45,7 +45,7 @@ module Luster
             opt_parser.on("--mips", "Generate mipmap chains when outputting KTX2 or DDS containers") { overrides.mips = true }
             opt_parser.on("--pixel-format FMT", "GPU container pixel format: rgba8, rgba8_srgb, rgba16f, rgba32f") { |v| overrides.pixel_format = GPUPixelFormat.parse(v) }
             opt_parser.on("--supercompression MODE", "KTX2 supercompression: none (default), zlib, or zstd") { |v| overrides.supercompression = Codec::KTX2::Supercompression.parse(v) }
-            opt_parser.on("--ktx2-mode MODE", "BasisU KTX2 encoding mode: auto, uastc, or etc1s") { |v| overrides.ktx2_mode = Ktx2Mode.parse(v) }
+            opt_parser.on("--ktx2-mode MODE", "BasisU KTX2 encoding mode: auto, uastc, etc1s, xuastc[_WxH], uastc_hdr_4x4, or uastc_hdr_6x6i") { |v| overrides.ktx2_mode = Ktx2Mode.parse(v) }
             opt_parser.on("--no-rdo", "Disable BasisU UASTC RDO optimization for faster encoding") { overrides.ktx2_rdo = false }
             opt_parser.on("--bit-depth BITS", "PNG bit depth: 8 (default) or 16") { |v| overrides.bit_depth = v.to_i32 }
             opt_parser.on("--png-compression MODE", "PNG compression: default, fast, best, or none") { |v| overrides.png_compression = PngCompression.parse(v) }

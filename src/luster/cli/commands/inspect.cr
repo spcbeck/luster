@@ -47,6 +47,8 @@ module Luster
             rows = report.files.map do |entry|
               fmt_label = if entry.gpu_format
                             "#{entry.format.label.upcase}(#{entry.gpu_format})"
+                          elsif entry.format.png? && (cicp = entry.cicp)
+                            "PNG(#{cicp.label})"
                           elsif entry.format.web_p?
                             entry.lossless? ? "WEBP(lossless)" : "WEBP(lossy)"
                           else

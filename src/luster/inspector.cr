@@ -58,15 +58,28 @@ module Luster
 
     def self.from_image_info(info : ImageInfo) : VramEstimate
       eff_mips = info.format.gpu_container? ? info.mip_levels : nil
-      eff_depth = (info.format.hdr? || info.gpu_format.try(&.ends_with?("FLOAT"))) ? info.bit_depth : 8
+      gpu_fmt = info.gpu_format
+      eff_depth = (info.format.hdr? || gpu_fmt.try { |fmt| fmt.ends_with?("FLOAT") || fmt.includes?("HDR") }) ? info.bit_depth : 8
+      block_w, block_h = astc_block_dims(gpu_fmt)
       from_dimensions(
         info.width,
         info.height,
         info.has_alpha?,
         info.face_count,
         mip_levels: eff_mips,
-        bit_depth: eff_depth
+        bit_depth: eff_depth,
+        block_w: block_w,
+        block_h: block_h
       )
+    end
+
+    private def self.astc_block_dims(gpu_format : String?) : {Int32, Int32}
+      return {4, 4} unless fmt = gpu_format
+      return {6, 6} if fmt == "BASIS_UASTC_HDR_6X6I"
+      if md = fmt.match(/BASIS_XUASTC_LDR_(\d+)X(\d+)/)
+        return {md[1].to_i32, md[2].to_i32}
+      end
+      {4, 4}
     end
 
     def self.from_dimensions(
@@ -76,6 +89,8 @@ module Luster
       face_count : Int32 = 1,
       mip_levels : Int32? = nil,
       bit_depth : Int32 = 8,
+      block_w : Int32 = 4,
+      block_h : Int32 = 4,
     ) : VramEstimate
       faces = Math.max(1, face_count).to_i64
       uncompressed_bpp = bit_depth >= 32 ? 16_i64 : (bit_depth >= 16 ? 8_i64 : 4_i64)
@@ -88,6 +103,8 @@ module Luster
       mw = width
       mh = height
       etc2_block_bytes = has_alpha ? 16_i64 : 8_i64
+      bw = Math.max(1, block_w)
+      bh = Math.max(1, block_h)
       max_mips = mip_levels.try { |lvl| Math.max(1, lvl) }
       level_idx = 0
 
@@ -96,9 +113,10 @@ module Luster
         blocks_x = ((mw + 3) // 4).to_i64
         blocks_y = ((mh + 3) // 4).to_i64
         blocks = blocks_x * blocks_y * faces
+        astc_blocks = ((mw + bw - 1) // bw).to_i64 * ((mh + bh - 1) // bh).to_i64 * faces
         bc7 += blocks * 16_i64
         etc2 += blocks * etc2_block_bytes
-        astc += blocks * 16_i64
+        astc += astc_blocks * 16_i64
 
         level_idx += 1
         break if max_mips && level_idx >= max_mips
@@ -160,6 +178,12 @@ module Luster
       getter supercompression : String?
       getter vram : VramEstimate
       getter role : String
+      @[JSON::Field(emit_null: false)]
+      getter cicp : Cicp?
+      @[JSON::Field(emit_null: false)]
+      getter mdcv : Mdcv?
+      @[JSON::Field(emit_null: false)]
+      getter clli : Clli?
 
       def initialize(info : ImageInfo, @vram : VramEstimate, @role : String = "unknown")
         @path = info.path || ""
@@ -176,6 +200,9 @@ module Luster
         @face_count = info.face_count
         @gpu_format = info.gpu_format
         @supercompression = info.supercompression
+        @cicp = info.cicp
+        @mdcv = info.mdcv
+        @clli = info.clli
       end
     end
 

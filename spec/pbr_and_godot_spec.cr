@@ -197,7 +197,7 @@ describe "PBR detection, Godot 4 emitters, import auditor, and manifest cooking"
     end
   end
 
-  it "safely creates output directories across concurrent fibers and -Dexecution_context" do
+  it "safely creates output directories across concurrent fibers" do
     SpecFixtures.with_temp_dir do |dir|
       # Stress Luster.mkdir_p across concurrent fibers creating the same deep directory tree
       20.times do |round|

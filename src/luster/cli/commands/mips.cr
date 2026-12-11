@@ -36,7 +36,7 @@ module Luster
             opt_parser.on("--strip", "Pack all mip levels side-by-side into a single horizontal strip image") { strip = true }
             opt_parser.on("--pixel-format FMT", "GPU container pixel format: rgba8, rgba8_srgb, rgba16f, rgba32f") { |v| pixel_format = GPUPixelFormat.parse(v) }
             opt_parser.on("--supercompression MODE", "KTX2 supercompression: none (default), zlib, or zstd") { |v| supercompression = Codec::KTX2::Supercompression.parse(v) }
-            opt_parser.on("--ktx2-mode MODE", "BasisU KTX2 encoding mode: auto, uastc, or etc1s") { |v| ktx2_mode = Ktx2Mode.parse(v) }
+            opt_parser.on("--ktx2-mode MODE", "BasisU KTX2 encoding mode: auto, uastc, etc1s, xuastc[_WxH], uastc_hdr_4x4, or uastc_hdr_6x6i") { |v| ktx2_mode = Ktx2Mode.parse(v) }
             opt_parser.on("--no-rdo", "Disable BasisU UASTC RDO optimization for faster encoding") { no_rdo = true }
             opt_parser.on("--format FMT", "Output format: png, hdr, webp, jpg, tga, ktx2, dds") { |v| explicit_format = Format.parse(v) }
             opt_parser.on("--quality Q", "JPEG/WebP/BasisU quality 1-100 (default 90)") { |v| quality = v.to_i32 }

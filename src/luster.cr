@@ -1,7 +1,9 @@
 require "random/secure"
 require "./luster/errors"
 require "./luster/parallel"
+require "./luster/simd"
 require "./luster/color_space"
+require "./luster/color_metadata"
 require "./luster/target"
 require "./luster/glob"
 require "./luster/audit_issue"
@@ -64,8 +66,9 @@ module Luster
     bit_depth : Int32 = 8,
     lossless : Bool? = nil,
     png_compression : PngCompression = PngCompression::Default,
+    png_color_metadata : PngColorMetadata? = nil,
   ) : Bytes
-    Codec.encode(image, format, quality, bit_depth, lossless, png_compression)
+    Codec.encode(image, format, quality, bit_depth, lossless, png_compression, png_color_metadata)
   end
 
   # Encodes a `Luster::Image` directly to an `IO` stream.
@@ -77,8 +80,9 @@ module Luster
     bit_depth : Int32 = 8,
     lossless : Bool? = nil,
     png_compression : PngCompression = PngCompression::Default,
+    png_color_metadata : PngColorMetadata? = nil,
   ) : Nil
-    Codec.encode(image, io, format, quality, bit_depth, lossless, png_compression)
+    Codec.encode(image, io, format, quality, bit_depth, lossless, png_compression, png_color_metadata)
   end
 
   # Reads and decodes an image file from disk.
@@ -117,17 +121,18 @@ module Luster
     lossless : Bool? = nil,
     atomic : Bool = false,
     png_compression : PngCompression = PngCompression::Default,
+    png_color_metadata : PngColorMetadata? = nil,
   ) : Nil
     fmt = format || Format.from_extension(path)
     if atomic
       atomic_write(path) do |file|
-        Codec.encode(image, file, fmt, quality, bit_depth, lossless, png_compression)
+        Codec.encode(image, file, fmt, quality, bit_depth, lossless, png_compression, png_color_metadata)
       end
     else
       dir = File.dirname(path)
       Luster.mkdir_p(dir)
       File.open(path, "wb") do |file|
-        Codec.encode(image, file, fmt, quality, bit_depth, lossless, png_compression)
+        Codec.encode(image, file, fmt, quality, bit_depth, lossless, png_compression, png_color_metadata)
       end
     end
   rescue ex : File::Error
@@ -343,7 +348,7 @@ module Luster
     filled == length ? buf : buf[0, filled]
   end
 
-  # Concurrency-safe equivalent of `Dir.mkdir_p` for multi-threaded (`-Dexecution_context`) runs.
+  # Concurrency-safe equivalent of `Dir.mkdir_p` for multi-threaded execution runs.
   # Tolerates `File::AlreadyExistsError` races on intermediate and leaf directories while still
   # raising if an existing path component is not a directory.
   def self.mkdir_p(path : String) : Nil

@@ -136,6 +136,12 @@ module Luster
     getter face_count : Int32
     getter gpu_format : String?
     getter supercompression : String?
+    @[JSON::Field(emit_null: false)]
+    getter cicp : Cicp?
+    @[JSON::Field(emit_null: false)]
+    getter mdcv : Mdcv?
+    @[JSON::Field(emit_null: false)]
+    getter clli : Clli?
 
     def initialize(
       @format : Format,
@@ -151,6 +157,9 @@ module Luster
       @gpu_format : String? = nil,
       @supercompression : String? = nil,
       @lossless : Bool = true,
+      @cicp : Cicp? = nil,
+      @mdcv : Mdcv? = nil,
+      @clli : Clli? = nil,
     )
       @power_of_two = Image.power_of_two?(@width) && Image.power_of_two?(@height)
     end
@@ -421,6 +430,7 @@ module Luster
       bit_depth : Int32 = 8,
       lossless : Bool? = nil,
       png_compression : PngCompression = PngCompression::Default,
+      png_color_metadata : PngColorMetadata? = nil,
     ) : Nil
       validate_bit_depth(format, bit_depth)
 
@@ -434,7 +444,7 @@ module Luster
       in Format::DDS
         DDS.encode(image, io)
       in Format::PNG
-        PNG.encode(image, io, bit_depth: bit_depth, compression: png_compression)
+        PNG.encode(image, io, bit_depth: bit_depth, compression: png_compression, color_metadata: png_color_metadata)
       in Format::JPEG
         CrImageAdapter.encode(image, io, format, quality, bit_depth)
       in Format::WebP
@@ -449,9 +459,10 @@ module Luster
       bit_depth : Int32 = 8,
       lossless : Bool? = nil,
       png_compression : PngCompression = PngCompression::Default,
+      png_color_metadata : PngColorMetadata? = nil,
     ) : Bytes
       io = IO::Memory.new
-      encode(image, io, format, quality, bit_depth, lossless, png_compression)
+      encode(image, io, format, quality, bit_depth, lossless, png_compression, png_color_metadata)
       io.to_slice
     end
 
@@ -604,30 +615,40 @@ module Luster
                             else           {4, true}
                             end
 
-      if color_type == 0_u8 || color_type == 2_u8 || color_type == 3_u8
-        pos = 33
-        while pos + 12 <= bytes.size
-          chunk_len = IO::ByteFormat::BigEndian.decode(UInt32, bytes[pos, 4])
-          ctype = String.new(bytes[pos + 4, 4])
-          break if ctype == "IDAT" || ctype == "IEND"
+      cicp : Cicp? = nil
+      mdcv : Mdcv? = nil
+      clli : Clli? = nil
+      check_trns = color_type == 0_u8 || color_type == 2_u8 || color_type == 3_u8
 
-          if ctype == "tRNS" && chunk_len > 0_u32
-            has_trns_alpha = if color_type == 3_u8 && pos.to_i64 + 8_i64 + chunk_len.to_i64 <= bytes.size.to_i64
-                               bytes[pos + 8, chunk_len.to_i32].any? { |alpha| alpha < 255_u8 }
-                             else
-                               true
-                             end
-            if has_trns_alpha
-              has_alpha = true
-              channels = color_type == 0_u8 ? 2 : 4
-            end
-            break
+      pos = 33
+      while pos + 12 <= bytes.size
+        chunk_len = IO::ByteFormat::BigEndian.decode(UInt32, bytes[pos, 4])
+        ctype = String.new(bytes[pos + 4, 4])
+        break if ctype == "IDAT" || ctype == "IEND"
+
+        data_end = pos.to_i64 + 8_i64 + chunk_len.to_i64
+        next_pos = data_end + 4_i64
+        break if next_pos <= pos.to_i64 || next_pos > bytes.size.to_i64
+
+        if ctype == "tRNS" && check_trns && chunk_len > 0_u32
+          has_trns_alpha = if color_type == 3_u8
+                             bytes[pos + 8, chunk_len.to_i32].any? { |alpha| alpha < 255_u8 }
+                           else
+                             true
+                           end
+          if has_trns_alpha
+            has_alpha = true
+            channels = color_type == 0_u8 ? 2 : 4
           end
-
-          next_pos = pos.to_i64 + 12_i64 + chunk_len.to_i64
-          break if next_pos <= pos.to_i64 || next_pos > bytes.size.to_i64
-          pos = next_pos.to_i32
+        elsif ctype == "cICP" && chunk_len == 4_u32
+          cicp ||= Cicp.from_bytes(bytes[pos + 8, 4])
+        elsif ctype == "mDCV" && chunk_len == 24_u32
+          mdcv ||= Mdcv.from_bytes(bytes[pos + 8, 24])
+        elsif ctype == "cLLI" && chunk_len == 8_u32
+          clli ||= Clli.from_bytes(bytes[pos + 8, 8])
         end
+
+        pos = next_pos.to_i32
       end
 
       ImageInfo.new(
@@ -638,7 +659,10 @@ module Luster
         bit_depth: bit_depth,
         has_alpha: has_alpha,
         file_size: file_size,
-        path: filename
+        path: filename,
+        cicp: cicp,
+        mdcv: mdcv,
+        clli: clli
       )
     end
 

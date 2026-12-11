@@ -47,6 +47,9 @@ module Luster
     module PNG
       private SIGNATURE   = Bytes[0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]
       private IHDR_TAG    = Bytes[0x49, 0x48, 0x44, 0x52] # "IHDR"
+      private CICP_TAG    = Bytes[0x63, 0x49, 0x43, 0x50] # "cICP"
+      private MDCV_TAG    = Bytes[0x6D, 0x44, 0x43, 0x56] # "mDCV"
+      private CLLI_TAG    = Bytes[0x63, 0x4C, 0x4C, 0x49] # "cLLI"
       private IDAT_TAG    = Bytes[0x49, 0x44, 0x41, 0x54] # "IDAT"
       private IEND_TAG    = Bytes[0x49, 0x45, 0x4E, 0x44] # "IEND"
       private ABS8_LUT    = Slice(Int32).new(256) { |i| i < 128 ? i : 256 - i }
@@ -111,6 +114,7 @@ module Luster
         io : IO,
         bit_depth : Int32 = 8,
         compression : PngCompression = PngCompression::Default,
+        color_metadata : PngColorMetadata? = nil,
       ) : Nil
         Codec.validate_bit_depth(Format::PNG, bit_depth)
 
@@ -121,11 +125,44 @@ module Luster
         channels = has_alpha ? 4 : 3
         bpp = channels * (bit_depth == 16 ? 2 : 1)
         row_bytes = w * bpp
+        transfer = resolve_transfer(image, color_metadata.try(&.cicp))
 
         io.write(SIGNATURE)
         write_ihdr(io, w, h, bit_depth.to_u8, color_type)
-        write_idat(io, image, w, h, has_alpha, bit_depth, bpp, row_bytes, compression)
+        write_color_metadata(io, color_metadata)
+        write_idat(io, image, w, h, has_alpha, bit_depth, bpp, row_bytes, compression, transfer)
         write_chunk(io, IEND_TAG, Bytes.empty)
+      end
+
+      private def self.resolve_transfer(image : Image, cicp : Cicp?) : Symbol
+        if tag = cicp
+          case tag.transfer_function
+          when 16_u8 then :pq
+          when 18_u8 then :hlg
+          when  8_u8 then :linear
+          when 13_u8 then :srgb
+          else
+            image.color_space.srgb? ? :srgb : :linear
+          end
+        else
+          image.color_space.srgb? ? :srgb : :linear
+        end
+      end
+
+      private def self.write_color_metadata(io : IO, metadata : PngColorMetadata?) : Nil
+        return unless meta = metadata
+        if cicp = meta.cicp
+          unless cicp.matrix_coefficients == 0_u8
+            raise ValidationError.new("PNG cICP matrix_coefficients must be 0 (Identity)")
+          end
+          write_chunk(io, CICP_TAG, cicp.to_bytes)
+        end
+        if mdcv = meta.mdcv
+          write_chunk(io, MDCV_TAG, mdcv.to_bytes)
+        end
+        if clli = meta.clli
+          write_chunk(io, CLLI_TAG, clli.to_bytes)
+        end
       end
 
       private def self.write_ihdr(io : IO, w : Int32, h : Int32, bit_depth : UInt8, color_type : UInt8) : Nil
@@ -173,9 +210,9 @@ module Luster
         bpp : Int32,
         row_bytes : Int32,
         compression : PngCompression,
+        transfer : Symbol,
       ) : Nil
         chunk_io = IDATChunkIO.new(io)
-        srgb = image.color_space.srgb?
         pix_ptr = image.pixels.to_unsafe
 
         Compress::Zlib::Writer.open(chunk_io, level: zlib_level_for(compression)) do |zlib_writer|
@@ -185,7 +222,7 @@ module Luster
             row[0] = 0_u8
             raw_ptr = row.to_unsafe + 1
             h.times do |y|
-              encode_row(pix_ptr, y * w * 4, w, has_alpha, srgb, bit_depth, raw_ptr)
+              encode_row(pix_ptr, y * w * 4, w, has_alpha, transfer, bit_depth, raw_ptr)
               zlib_writer.write(row)
             end
           when PngCompression::Fast, PngCompression::Default
@@ -195,7 +232,7 @@ module Luster
             raw_ptr = raw.to_unsafe
             out_ptr = out_row.to_unsafe + 1
             h.times do |y|
-              encode_row(pix_ptr, y * w * 4, w, has_alpha, srgb, bit_depth, raw_ptr)
+              encode_row(pix_ptr, y * w * 4, w, has_alpha, transfer, bit_depth, raw_ptr)
               apply_sub_filter(raw_ptr, out_ptr, row_bytes, bpp)
               zlib_writer.write(out_row)
             end
@@ -209,7 +246,7 @@ module Luster
             raw_ptr = cand[0].to_unsafe + 1
             prev_ptr = prev.to_unsafe
             h.times do |y|
-              encode_row(pix_ptr, y * w * 4, w, has_alpha, srgb, bit_depth, raw_ptr)
+              encode_row(pix_ptr, y * w * 4, w, has_alpha, transfer, bit_depth, raw_ptr)
               best_ft = select_best_filter(cand, prev_ptr, row_bytes, bpp)
               zlib_writer.write(cand[best_ft])
               cand[0][1, row_bytes].copy_to(prev)
@@ -224,16 +261,66 @@ module Luster
         row_start : Int32,
         w : Int32,
         has_alpha : Bool,
-        srgb : Bool,
+        transfer : Symbol,
         bit_depth : Int32,
         dst_ptr : Pointer(UInt8),
       ) : Nil
         if bit_depth == 16
-          encode_row_16(pix_ptr, row_start, w, has_alpha, srgb, dst_ptr)
-        elsif srgb
+          encode_row_16(pix_ptr, row_start, w, has_alpha, transfer, dst_ptr)
+        elsif transfer == :srgb
           encode_row_8_srgb(pix_ptr, row_start, w, has_alpha, dst_ptr)
-        else
+        elsif transfer == :linear
           encode_row_8_linear(pix_ptr, row_start, w, has_alpha, dst_ptr)
+        else
+          encode_row_8_transfer(pix_ptr, row_start, w, has_alpha, transfer, dst_ptr)
+        end
+      end
+
+      private def self.encode_row_8_transfer(
+        pix_ptr : Pointer(Float32),
+        row_start : Int32,
+        w : Int32,
+        has_alpha : Bool,
+        transfer : Symbol,
+        dst_ptr : Pointer(UInt8),
+      ) : Nil
+        stride = has_alpha ? 4 : 3
+        x = 0
+        while x < w
+          src = row_start + x * 4
+          dst = x * stride
+          r, g, b = encode_rgb_transfer(pix_ptr[src], pix_ptr[src + 1], pix_ptr[src + 2], transfer)
+          dst_ptr[dst] = Binary.float_to_u8(r)
+          dst_ptr[dst + 1] = Binary.float_to_u8(g)
+          dst_ptr[dst + 2] = Binary.float_to_u8(b)
+          dst_ptr[dst + 3] = Binary.float_to_u8(pix_ptr[src + 3]) if has_alpha
+          x += 1
+        end
+      end
+
+      @[AlwaysInline]
+      private def self.encode_rgb_transfer(r : Float32, g : Float32, b : Float32, transfer : Symbol) : {Float32, Float32, Float32}
+        case transfer
+        when :srgb
+          {
+            ColorSpace.linear_to_srgb(r.clamp(0.0_f32, 1.0_f32)),
+            ColorSpace.linear_to_srgb(g.clamp(0.0_f32, 1.0_f32)),
+            ColorSpace.linear_to_srgb(b.clamp(0.0_f32, 1.0_f32)),
+          }
+        when :pq
+          {
+            ColorSpace.linear_to_pq(r),
+            ColorSpace.linear_to_pq(g),
+            ColorSpace.linear_to_pq(b),
+          }
+        when :hlg
+          {
+            ColorSpace.linear_to_hlg(r),
+            ColorSpace.linear_to_hlg(g),
+            ColorSpace.linear_to_hlg(b),
+          }
+        else
+          {r.clamp(0.0_f32, 1.0_f32), g.clamp(0.0_f32, 1.0_f32), b.clamp(0.0_f32, 1.0_f32)}
         end
       end
 
@@ -302,7 +389,7 @@ module Luster
         row_start : Int32,
         w : Int32,
         has_alpha : Bool,
-        srgb : Bool,
+        transfer : Symbol,
         dst_ptr : Pointer(UInt8),
       ) : Nil
         stride = has_alpha ? 8 : 6
@@ -310,14 +397,7 @@ module Luster
         while x < w
           src = row_start + x * 4
           dst = x * stride
-          r = pix_ptr[src].clamp(0.0_f32, 1.0_f32)
-          g = pix_ptr[src + 1].clamp(0.0_f32, 1.0_f32)
-          b = pix_ptr[src + 2].clamp(0.0_f32, 1.0_f32)
-          if srgb
-            r = ColorSpace.linear_to_srgb(r)
-            g = ColorSpace.linear_to_srgb(g)
-            b = ColorSpace.linear_to_srgb(b)
-          end
+          r, g, b = encode_rgb_transfer(pix_ptr[src], pix_ptr[src + 1], pix_ptr[src + 2], transfer)
           ru = Binary.float_to_u16(r)
           gu = Binary.float_to_u16(g)
           bu = Binary.float_to_u16(b)
