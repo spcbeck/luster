@@ -125,6 +125,21 @@ sets:
     emit_material: false
 ```
 
+## Benchmarks & Ecosystem Comparison
+
+Measured on macOS (`Darwin 25.6.0 arm64`, Apple M5 10 cores, median of 5 timed runs after 1 warmup) on high-entropy FBM/grained PBR fixtures (`210.24 MB` total corpus: `5.5–11 MB` 2K PNGs and `3.4 MB` HDR sky) against `libvips` 8.19.0 (C), `OpenImageIO` (`oiiotool`/`maketx` 3.2.3.0, C++), `ImageMagick` 7.1.2-38 (C), `BasisU` (C++), and `ffmpeg` 9.1 (C):
+
+| Workload | `luster` | Competitor Baseline(s) | Result |
+| :--- | ---: | :--- | :--- |
+| **Linear Lanczos Resize** (`2048→1024`, `6.8 MB` PNG) | **294.6 ms** (fast PNG)<br>**316.5 ms** (default PNG) | `vips thumbnail`: 156.8 ms · `oiiotool`: 406.4 ms · `magick`: 487.9 ms | **1.4×** faster than `oiiotool`, **1.7×** faster than `magick`; C `libvips` fastest on single resize |
+| **ORM Channel Pack** (`3 × 5.5 MB 2048² → RGB PNG`) | **736.3 ms** (fast PNG)<br>**776.3 ms** (default PNG) | `magick`: 367.8 ms · `oiiotool`: 413.1 ms · `vips`: 438.8 ms (`39.5 MB` RSS) | Single-call `--orm` with gloss invert; pure-Crystal zlib trails C `libpng` on large noisy PNGs |
+| **Normal Flip-Y + Renorm** (`11 MB 2048²` PNG) | **542.5 ms** (`96.3 MB` RSS) | `magick` *(flip-Y only)*: 328.6 ms · `oiiotool` *(flip-Y only)*: 370.8 ms (`212.5 MB`) | Lowest RSS (**2.2× lower** than `oiiotool`) while also renormalizing unit vectors |
+| **12-Level Mips + Container** (`6.8 MB 2048²` → `.ktx2`) | **580.9 ms** (`KTX2 Zlib`) | `maketx` (`.tx` TIFF): 211.1 ms · `basisu` (`KTX2 UASTC`): 421.1 ms | Native KTX2 generation with zero external C tools |
+| **HDR Equirect → Cubemap** (`3.4 MB 2048×1024 .hdr → 6×512`) | **83.6 ms** (`.hdr` 6 faces)<br>**146.5 ms** (ACES cross PNG) | `ffmpeg v360=e:c6x1` (6×512 PNG strip): 520.3 ms | **3.6×–6.2× faster** than `ffmpeg` with native HDR face export |
+| **Batch PBR Cook** (`48` maps: `4×2048²` + `8×1024² → 512²`) | **6,318.6 ms** cold (fast)<br>**71.5 ms** warm cache | `xargs -P 10 + magick` *(no bleed/renorm/cache)*: 889.3 ms | Full PBR detection + alpha-bleed + normal renorm + **71.5 ms** warm no-op (**4.1× lower RSS** vs `-j 1`) |
+
+See [`benchmarks/README.md`](benchmarks/README.md) for the full 7-tool cross-ecosystem feature comparison, L1–L6 tables, fairness disclosures, and reproduction steps.
+
 ## Library Usage (`Bytes` / `IO`)
 
 ```crystal
