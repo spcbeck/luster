@@ -9,6 +9,7 @@ module Luster
           cli_set = ::Set(String).new
           config_path : String? = nil
           json_output = false
+          decode_limits = Formatters::DecodeLimitArgs.new
           show_help = false
           paths = [] of String
 
@@ -38,6 +39,10 @@ module Luster
             opt_parser.on("--data-max-size PX", "Cap *_data and unmatched data textures at PX") do |v|
               config.data_max_size = v.to_i32
               cli_set << "data_max_size"
+            end
+            opt_parser.on("--sky-max-size PX", "Cap skybox textures at PX") do |v|
+              config.sky_max_size = v.to_i32
+              cli_set << "sky_max_size"
             end
             opt_parser.on("--pot", "Require power-of-two dimensions") do
               config.require_pot = true
@@ -84,6 +89,7 @@ module Luster
               cli_set << "strict"
             end
             opt_parser.on("-j N", "--jobs N", "Number of concurrent fiber workers (default 4)") { |v| config.jobs = Math.max(1, v.to_i32) }
+            decode_limits.register(opt_parser)
             opt_parser.on("--json", "Output machine-readable JSON") { json_output = true }
             opt_parser.on("-h", "--help", "Show help") { show_help = true }
             opt_parser.unknown_args do |remaining|
@@ -104,12 +110,16 @@ module Luster
           end
 
           config.cli_set = cli_set
+          manifest : PBR::Manifest? = nil
           if cfg_path = config_path
-            manifest = PBR::Manifest.load(cfg_path)
-            config = manifest.apply_check_defaults(config, cli_set)
+            loaded_manifest = PBR::Manifest.load(cfg_path)
+            manifest = loaded_manifest
+            config = loaded_manifest.apply_check_defaults(config, cli_set)
           end
 
-          report = Checker.run(paths, config)
+          report = decode_limits.with_limits(manifest.try(&.max_pixels), manifest.try(&.max_decoded_mb)) do
+            Checker.run(paths, config)
+          end
 
           if json_output
             stdout.puts report.to_pretty_json

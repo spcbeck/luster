@@ -12,6 +12,7 @@ module Luster
       property orm_max_size : Int32?
       property emissive_max_size : Int32?
       property data_max_size : Int32?
+      property sky_max_size : Int32?
       property? require_pot : Bool
       property max_vram_bytes : Int64?
       property vram_format : VramFormat
@@ -33,6 +34,7 @@ module Luster
         @orm_max_size : Int32? = nil,
         @emissive_max_size : Int32? = nil,
         @data_max_size : Int32? = nil,
+        @sky_max_size : Int32? = nil,
         @require_pot : Bool = false,
         @max_vram_bytes : Int64? = nil,
         @vram_format : VramFormat = VramFormat::BC7,
@@ -61,6 +63,8 @@ module Luster
                      @emissive_max_size
                    when PBR::Slot::Data, PBR::Slot::Unknown
                      @data_max_size
+                   when PBR::Slot::Skybox
+                     @sky_max_size
                    end
         slot_cap || @max_size
       end
@@ -73,6 +77,7 @@ module Luster
           {"orm_max_size", @orm_max_size},
           {"emissive_max_size", @emissive_max_size},
           {"data_max_size", @data_max_size},
+          {"sky_max_size", @sky_max_size},
         }.each do |label, val|
           if px = val
             raise ValidationError.new("#{label} must be positive (got #{px})") if px <= 0

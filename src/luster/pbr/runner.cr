@@ -9,6 +9,7 @@ module Luster
         recursive : Bool = false,
         config : Manifest? = nil,
         overrides : CookOverrides? = nil,
+        config_path : String? = nil,
       ) : Array(CookResult)
         options.validate!
         eff_include_unmatched = if cfg = config
@@ -18,33 +19,62 @@ module Luster
                                 end
         raw_sets = Detector.discover_sets(dir, recursive: recursive, include_unmatched: eff_include_unmatched)
 
+        local_cache = {} of String => Manifest::LocalConfig
+        skip_cfg = config_path.try { |cfg_path| File.expand_path(cfg_path) }
+
         tasks = [] of {Set, CookOptions}
         raw_sets.each do |set|
-          if cfg = config
-            kept_slots = {} of Slot => String
-            set.slots.each do |slot, path|
-              kept_slots[slot] = path unless cfg.excluded?(path)
+          kept_slots = {} of Slot => String
+          set.slots.each do |slot, path|
+            next if config.try(&.excluded?(path))
+            kept_slots[slot] = path
+          end
+          next if kept_slots.empty?
+
+          rep_path = kept_slots.values.min
+          local_configs = load_local_configs_for(dir, File.dirname(rep_path), skip_cfg, local_cache)
+          unless local_configs.empty?
+            kept_slots.reject! do |_slot, path|
+              local_configs.any?(&.excluded?(path))
             end
             next if kept_slots.empty?
-            filtered_set = Set.new(
-              name: set.name,
-              slots: kept_slots,
-              shared_slots: set.shared_slots,
-              preserve_filename: set.preserve_filename?
-            )
-            rep_path = kept_slots.values.first
-            set_opts, _ = cfg.resolve_options_for(
-              rep_path,
-              overrides || CookOverrides.new,
-              output_dir: options.output_dir,
-              force: options.force?,
-              jobs: options.jobs
-            )
-            set_opts.validate!
-            tasks << {filtered_set, set_opts}
-          else
-            tasks << {set, options}
+            rep_path = kept_slots.values.min
           end
+
+          skybox_enabled = (config.try(&.skybox_enabled_for?(rep_path)) || false) ||
+                           local_configs.any?(&.skybox_enabled_for?(rep_path))
+          preserve_fn = set.preserve_filename?
+          if skybox_enabled && kept_slots.size == 1 && (only_path = kept_slots[Slot::Data]? || kept_slots[Slot::Unknown]?)
+            kept_slots = {Slot::Skybox => only_path}
+            preserve_fn = true
+          end
+
+          filtered_set = Set.new(
+            name: set.name,
+            slots: kept_slots,
+            shared_slots: set.shared_slots,
+            preserve_filename: preserve_fn
+          )
+
+          set_opts = if cfg = config
+                       resolved, _ = cfg.resolve_options_for(
+                         rep_path,
+                         overrides || CookOverrides.new,
+                         output_dir: options.output_dir,
+                         force: options.force?,
+                         jobs: options.jobs
+                       )
+                       resolved
+                     else
+                       options
+                     end
+
+          local_configs.each do |local_cfg|
+            set_opts, _ = local_cfg.apply_to(set_opts, rep_path)
+          end
+
+          set_opts.validate!
+          tasks << {filtered_set, set_opts}
         end
 
         raise Error.new("No PBR texture sets found in '#{dir}'") if tasks.empty?
@@ -66,6 +96,7 @@ module Luster
         force : Bool = false,
         jobs : Int32 = 4,
         config : Manifest? = nil,
+        config_path : String? = nil,
       ) : Array(CookResult)
         eff_include_unmatched = if cfg = config
                                   cfg.effective_include_unmatched?(overrides.include_unmatched)
@@ -74,12 +105,23 @@ module Luster
                                 end
         sets = Detector.discover_sets(dir, recursive: recursive, include_unmatched: eff_include_unmatched)
 
-        unique_files = {} of String => {String, Slot}
+        local_cache = {} of String => Manifest::LocalConfig
+        skip_cfg = config_path.try { |cfg_path| File.expand_path(cfg_path) }
+
+        unique_files = {} of String => {String, Slot, Array(Manifest::LocalConfig)}
         sets.each do |set|
           set.slots.each do |slot, path|
             next if config.try(&.excluded?(path))
+            local_configs = load_local_configs_for(dir, File.dirname(path), skip_cfg, local_cache)
+            next if local_configs.any?(&.excluded?(path))
             abs = File.expand_path(path)
-            unique_files[abs] ||= {path, slot}
+            eff_slot = slot
+            if slot == Slot::Data || slot == Slot::Unknown
+              sky_on = (config.try(&.skybox_enabled_for?(path)) || false) ||
+                       local_configs.any?(&.skybox_enabled_for?(path))
+              eff_slot = Slot::Skybox if sky_on
+            end
+            unique_files[abs] ||= {path, eff_slot, local_configs}
           end
         end
 
@@ -90,17 +132,17 @@ module Luster
         worker_count = Math.max(1, Math.min(jobs, items.size))
 
         if worker_count <= 1 || items.size <= 1
-          items.each_with_index do |(path, slot), idx|
-            results[idx] = process_in_place_file(path, slot, overrides, force, jobs, config)
+          items.each_with_index do |(path, slot, local_configs), idx|
+            results[idx] = process_in_place_file(path, slot, overrides, force, jobs, config, local_configs)
           end
           return results.compact
         end
 
-        queue = Channel({Int32, String, Slot}).new(items.size)
+        queue = Channel({Int32, String, Slot, Array(Manifest::LocalConfig)}).new(items.size)
         done = Channel({Int32, CookResult?, Exception?}).new(items.size)
 
-        items.each_with_index do |(path, slot), idx|
-          queue.send({idx, path, slot})
+        items.each_with_index do |(path, slot, local_configs), idx|
+          queue.send({idx, path, slot, local_configs})
         end
         queue.close
 
@@ -109,9 +151,9 @@ module Luster
           spawn do
             Parallel.with_max_workers(inner_limit) do
               while item = queue.receive?
-                idx, path, slot = item
+                idx, path, slot, local_configs = item
                 begin
-                  res = process_in_place_file(path, slot, overrides, force, jobs, config)
+                  res = process_in_place_file(path, slot, overrides, force, jobs, config, local_configs)
                   done.send({idx, res, nil})
                 rescue ex : Exception
                   done.send({idx, nil, ex})
@@ -279,6 +321,46 @@ module Luster
         end
       end
 
+      private def self.load_local_configs_for(
+        root_dir : String,
+        target_dir : String,
+        skip_config_abs : String?,
+        cache : Hash(String, Manifest::LocalConfig),
+      ) : Array(Manifest::LocalConfig)
+        root_abs = Path.new(File.expand_path(root_dir)).normalize
+        target_abs = Path.new(File.expand_path(target_dir)).normalize
+        dirs = [] of String
+
+        root_str = root_abs.to_s
+        target_str = target_abs.to_s
+        if target_str == root_str
+          dirs << root_str
+        elsif target_str.starts_with?(root_str == "/" ? "/" : "#{root_str}/")
+          rel = target_abs.relative_to(root_abs)
+          cur = root_abs
+          dirs << cur.to_s
+          rel.each_part do |part|
+            next if part == "." || part.empty?
+            cur = cur / part
+            dirs << cur.to_s
+          end
+        else
+          dirs << target_str
+        end
+
+        configs = [] of Manifest::LocalConfig
+        dirs.each do |dir_path|
+          {"luster.yml", ".luster.yml"}.each do |fname|
+            candidate = File.join(dir_path, fname)
+            next unless File.file?(candidate)
+            abs = File.expand_path(candidate)
+            next if skip_config_abs && abs == skip_config_abs
+            configs << (cache[abs] ||= Manifest::LocalConfig.load(abs))
+          end
+        end
+        configs
+      end
+
       private def self.process_in_place_file(
         path : String,
         slot : Slot,
@@ -286,16 +368,57 @@ module Luster
         force : Bool,
         jobs : Int32,
         config : Manifest?,
+        local_configs : Array(Manifest::LocalConfig) = [] of Manifest::LocalConfig,
       ) : CookResult
         opts, explicit_fmt = if cfg = config
                                cfg.resolve_options_for(path, overrides, File.dirname(path), force: force, jobs: jobs)
                              else
                                {overrides.to_cook_options(File.dirname(path), force: force, jobs: jobs), overrides.format}
                              end
+        local_configs.each do |local_cfg|
+          opts, lc_fmt = local_cfg.apply_to(opts, path)
+          explicit_fmt = lc_fmt if lc_fmt
+        end
         opts.validate!
 
         warnings = [] of String
         info = Luster.inspect_file(path)
+
+        if slot.skybox?
+          max_px = opts.effective_max_size(Slot::Skybox)
+          needs_resize = !max_px.nil? && (info.width > max_px || info.height > max_px)
+          needs_exposure = !opts.sky_exposure.nil?
+          needs_tonemap = !opts.sky_tonemap.none?
+          target_fmt = opts.sky_format || explicit_fmt || (needs_tonemap && info.format.hdr? ? Format::PNG : info.format)
+          needs_fmt = target_fmt != info.format || (target_fmt.ktx2? && !opts.ktx2_mode.nil?)
+
+          if opts.ktx2_mode && !target_fmt.ktx2?
+            warnings << "Ignoring ktx2_mode '#{opts.ktx2_mode.try(&.label)}' for '#{path}' (format is '#{target_fmt.label}', expected ktx2)"
+          end
+
+          if !force && !needs_resize && !needs_exposure && !needs_tonemap && !needs_fmt
+            return CookResult.new(path, [path], warnings, skipped: true)
+          end
+
+          cs = info.format.hdr? ? ColorSpace::HDR : ColorSpace::SRGB
+          img = Luster.read(path, color_space: cs)
+          processed = Transforms::Resize.call(img, max_size: max_px, filter: opts.filter)
+          Cooker.apply_sky_adjustments!(processed, opts.sky_exposure, opts.sky_tonemap)
+
+          dest_path = if target_fmt == info.format
+                        path
+                      else
+                        stem_path = path[0...(path.size - File.extname(path).size)]
+                        "#{stem_path}#{target_fmt.extension}"
+                      end
+
+          Cooker.write_sky_single(dest_path, processed, target_fmt, opts)
+          if File.expand_path(dest_path) != File.expand_path(path)
+            File.delete?(path)
+          end
+          return CookResult.new(path, [dest_path], warnings, skipped: false)
+        end
+
         target_fmt = explicit_fmt || info.format
         if opts.ktx2_mode && !target_fmt.ktx2?
           warnings << "Ignoring ktx2_mode '#{opts.ktx2_mode.try(&.label)}' for '#{path}' (format is '#{target_fmt.label}', expected ktx2)"
@@ -311,7 +434,13 @@ module Luster
           return CookResult.new(path, [path], warnings, skipped: true)
         end
 
-        cs = slot.srgb? ? ColorSpace::SRGB : ColorSpace::Linear
+        cs = if info.format.hdr?
+               ColorSpace::HDR
+             elsif slot.srgb?
+               ColorSpace::SRGB
+             else
+               ColorSpace::Linear
+             end
         img = Luster.read(path, color_space: cs)
         Transforms::Normal.flip_y!(img) if needs_flip
 

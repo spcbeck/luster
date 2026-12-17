@@ -46,6 +46,7 @@ module Luster
           orm_max_size : Int32? = nil
           emissive_max_size : Int32? = nil
           data_max_size : Int32? = nil
+          sky_max_size : Int32? = nil
           explicit_color_space : ColorSpace? = nil
           normal_mode = false
           filter : Transforms::Resize::Filter? = nil
@@ -60,6 +61,7 @@ module Luster
           ktx2_rdo : Bool? = nil
           jobs = 4
           json_output = false
+          decode_limits = Formatters::DecodeLimitArgs.new
           show_help = false
           positionals = [] of String
 
@@ -78,8 +80,9 @@ module Luster
             opt_parser.on("--orm-max-size PX", "Cap ORM/AO/roughness/metallic textures at PX") { |v| orm_max_size = v.to_i32 }
             opt_parser.on("--emissive-max-size PX", "Cap emissive textures at PX") { |v| emissive_max_size = v.to_i32 }
             opt_parser.on("--data-max-size PX", "Cap *_data and unmatched data textures at PX") { |v| data_max_size = v.to_i32 }
+            opt_parser.on("--sky-max-size PX", "Cap skybox textures at PX") { |v| sky_max_size = v.to_i32 }
             opt_parser.on("--color-space CS", "Input/output color space: srgb or linear") { |v| explicit_color_space = ColorSpace.parse(v) }
-            opt_parser.on("--normal", "Normal-map mode (forces linear + post-resize renormalization)") { normal_mode = true }
+            opt_parser.on("--normal", "Normal-map mode (forces linear + guarantees unit-length renormalization)") { normal_mode = true }
             opt_parser.on("--filter NAME", "Resampling filter: lanczos (default), bicubic, bilinear, box") { |v| filter = Transforms::Resize::Filter.parse(v) }
             opt_parser.on("--bleed", "Apply alpha-edge bleed before resizing") { bleed = true }
             opt_parser.on("--bleed-radius PX", "Alpha-edge bleed radius (default 8)") { |v| bleed_radius = v.to_i32 }
@@ -92,6 +95,7 @@ module Luster
             opt_parser.on("--bit-depth BITS", "PNG bit depth: 8 (default) or 16") { |v| bit_depth = v.to_i32 }
             opt_parser.on("--png-compression MODE", "PNG compression: default, fast, best, or none") { |v| png_compression = PngCompression.parse(v) }
             opt_parser.on("-j N", "--jobs N", "Number of concurrent fiber workers (default 4)") { |v| jobs = Math.max(1, v.to_i32) }
+            decode_limits.register(opt_parser)
             opt_parser.on("--json", "Output machine-readable JSON") { json_output = true }
             opt_parser.on("-h", "--help", "Show help") { show_help = true }
             opt_parser.unknown_args do |remaining|
@@ -122,7 +126,7 @@ module Luster
             return 1
           end
 
-          has_slot_caps = !(color_max_size.nil? && normal_max_size.nil? && orm_max_size.nil? && emissive_max_size.nil? && data_max_size.nil?)
+          has_slot_caps = !(color_max_size.nil? && normal_max_size.nil? && orm_max_size.nil? && emissive_max_size.nil? && data_max_size.nil? && sky_max_size.nil?)
           single_file_mode = positionals.size == 1 && File.file?(positionals[0]) && !in_place && config_path.nil? && !has_slot_caps
 
           if single_file_mode
@@ -139,52 +143,54 @@ module Luster
                  else
                    ColorSpace::SRGB
                  end
-            img = Luster.read(in_path, color_space: cs)
-            flt = filter
-            bld = bleed
-            rad = bleed_radius
-            q = quality
-            bd = bit_depth
-            pc = png_compression
-            kr = ktx2_rdo
-            eff_filter = flt.nil? ? Transforms::Resize::Filter::Lanczos : flt
-            eff_bleed = bld.nil? ? false : bld
-            eff_bleed_radius = rad.nil? ? 8 : rad
-            eff_quality = q.nil? ? 90 : q
-            eff_bit_depth = bd.nil? ? 8 : bd
-            eff_png_comp = pc.nil? ? PngCompression::Default : pc
-            eff_ktx2_rdo = kr.nil? ? true : kr
-            result = Transforms::Resize.call(
-              img,
-              width: width,
-              height: height,
-              max_size: max_size,
-              filter: eff_filter,
-              normal_map: normal_mode,
-              bleed: eff_bleed,
-              bleed_radius: eff_bleed_radius
-            )
-            fmt = Formatters.resolve_output_format(out_file, explicit_format)
-            write_resized_output(
-              out_file,
-              result,
-              fmt: fmt,
-              quality: eff_quality,
-              bit_depth: eff_bit_depth,
-              lossless: lossless,
-              png_compression: eff_png_comp,
-              ktx2_mode: ktx2_mode,
-              ktx2_rdo: eff_ktx2_rdo,
-              is_data: normal_mode || cs.linear?,
-              is_normal: normal_mode,
-              atomic: false
-            )
-            if json_output
-              info = Luster.inspect_file(in_path)
-              rep = ResizeItemResult.new(in_path, out_file, normal_mode ? "normal_gl" : "unknown", info.width, info.height, result.width, result.height, fmt.label, false)
-              stdout.puts rep.to_pretty_json
-            else
-              stdout.puts "Wrote #{out_file} (#{result.width}x#{result.height}, #{fmt.label})"
+            decode_limits.with_limits do
+              img = Luster.read(in_path, color_space: cs)
+              flt = filter
+              bld = bleed
+              rad = bleed_radius
+              q = quality
+              bd = bit_depth
+              pc = png_compression
+              kr = ktx2_rdo
+              eff_filter = flt.nil? ? Transforms::Resize::Filter::Lanczos : flt
+              eff_bleed = bld.nil? ? false : bld
+              eff_bleed_radius = rad.nil? ? 8 : rad
+              eff_quality = q.nil? ? 90 : q
+              eff_bit_depth = bd.nil? ? 8 : bd
+              eff_png_comp = pc.nil? ? PngCompression::Default : pc
+              eff_ktx2_rdo = kr.nil? ? true : kr
+              result = Transforms::Resize.call(
+                img,
+                width: width,
+                height: height,
+                max_size: max_size,
+                filter: eff_filter,
+                normal_map: normal_mode,
+                bleed: eff_bleed,
+                bleed_radius: eff_bleed_radius
+              )
+              fmt = Formatters.resolve_output_format(out_file, explicit_format)
+              write_resized_output(
+                out_file,
+                result,
+                fmt: fmt,
+                quality: eff_quality,
+                bit_depth: eff_bit_depth,
+                lossless: lossless,
+                png_compression: eff_png_comp,
+                ktx2_mode: ktx2_mode,
+                ktx2_rdo: eff_ktx2_rdo,
+                is_data: normal_mode || cs.linear?,
+                is_normal: normal_mode,
+                atomic: false
+              )
+              if json_output
+                info = Luster.inspect_file(in_path)
+                rep = ResizeItemResult.new(in_path, out_file, normal_mode ? "normal_gl" : "unknown", info.width, info.height, result.width, result.height, fmt.label, false)
+                stdout.puts rep.to_pretty_json
+              else
+                stdout.puts "Wrote #{out_file} (#{result.width}x#{result.height}, #{fmt.label})"
+              end
             end
             return 0
           end
@@ -209,6 +215,7 @@ module Luster
             orm_max_size: orm_max_size,
             emissive_max_size: emissive_max_size,
             data_max_size: data_max_size,
+            sky_max_size: sky_max_size,
             format: explicit_format,
             quality: quality,
             filter: filter,
@@ -239,15 +246,17 @@ module Luster
             {src, dest_base}
           end
 
-          results = run_batch_resize(
-            pairs: pairs,
-            overrides: overrides,
-            config: config,
-            in_place: in_place,
-            explicit_color_space: explicit_color_space,
-            normal_mode: normal_mode,
-            jobs: jobs
-          )
+          results = decode_limits.with_limits(config.try(&.max_pixels), config.try(&.max_decoded_mb)) do
+            run_batch_resize(
+              pairs: pairs,
+              overrides: overrides,
+              config: config,
+              in_place: in_place,
+              explicit_color_space: explicit_color_space,
+              normal_mode: normal_mode,
+              jobs: jobs
+            )
+          end
 
           if json_output
             changed_count = results.count { |r| !r.skipped? }
@@ -391,10 +400,11 @@ module Luster
           max_px = opts.effective_max_size(slot)
           needs_resize = !max_px.nil? && (info.width > max_px || info.height > max_px)
           is_normal = normal_mode || slot.normal?
+          needs_renormalize = normal_mode
           needs_bleed = opts.bleed? && (slot == PBR::Slot::Albedo || (!is_normal && slot == PBR::Slot::Unknown))
           needs_fmt = target_fmt != info.format || (target_fmt.ktx2? && !opts.ktx2_mode.nil?)
 
-          if !needs_resize && !needs_bleed && !needs_fmt
+          if !needs_resize && !needs_bleed && !needs_fmt && !needs_renormalize
             if !in_place && File.expand_path(src) != File.expand_path(dest_path)
               Luster.atomic_write(dest_path) do |file|
                 file.write(Luster.read_file_bytes(src, action: "read"))

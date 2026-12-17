@@ -16,6 +16,36 @@ module Luster
       end
     end
 
+    enum SkyLayout
+      Equirect
+      Cubemap
+      Cross
+      VCross
+      Strip
+
+      def self.parse(str : String) : SkyLayout
+        case str.strip.downcase
+        when "equirect"        then Equirect
+        when "cubemap"         then Cubemap
+        when "cross", "hcross" then Cross
+        when "vcross"          then VCross
+        when "strip"           then Strip
+        else
+          raise ValidationError.new("Unsupported sky_layout '#{str}' (expected equirect, cubemap, cross, vcross, or strip)")
+        end
+      end
+
+      def label : String
+        case self
+        in Equirect then "equirect"
+        in Cubemap  then "cubemap"
+        in Cross    then "cross"
+        in VCross   then "vcross"
+        in Strip    then "strip"
+        end
+      end
+    end
+
     struct CookOptions
       property output_dir : String
       property target : Target?
@@ -26,6 +56,12 @@ module Luster
       property orm_max_size : Int32?
       property emissive_max_size : Int32?
       property data_max_size : Int32?
+      property sky_max_size : Int32?
+      property sky_exposure : Float32?
+      property sky_tonemap : Transforms::Sky::ToneMap
+      property sky_format : Format?
+      property sky_layout : SkyLayout?
+      property sky_face_size : Int32?
       property format : Format
       property quality : Int32
       property filter : Transforms::Resize::Filter
@@ -45,6 +81,10 @@ module Luster
       property lossless : Bool?
       property png_compression : PngCompression
       property? include_unmatched : Bool
+      property? height_to_normal : Bool
+      property height_filter : Transforms::Normal::HeightFilter
+      property height_strength : Float32
+      property? height_wrap : Bool
 
       def initialize(
         @output_dir : String = ".",
@@ -56,6 +96,12 @@ module Luster
         @orm_max_size : Int32? = nil,
         @emissive_max_size : Int32? = nil,
         @data_max_size : Int32? = nil,
+        @sky_max_size : Int32? = nil,
+        @sky_exposure : Float32? = nil,
+        @sky_tonemap : Transforms::Sky::ToneMap = Transforms::Sky::ToneMap::None,
+        @sky_format : Format? = nil,
+        @sky_layout : SkyLayout? = nil,
+        @sky_face_size : Int32? = nil,
         @format : Format = Format::PNG,
         @quality : Int32 = 90,
         @filter : Transforms::Resize::Filter = Transforms::Resize::Filter::Lanczos,
@@ -75,6 +121,10 @@ module Luster
         @lossless : Bool? = nil,
         @png_compression : PngCompression = PngCompression::Default,
         @include_unmatched : Bool = false,
+        @height_to_normal : Bool = true,
+        @height_filter : Transforms::Normal::HeightFilter = Transforms::Normal::HeightFilter::Sobel,
+        @height_strength : Float32 = 1.0_f32,
+        @height_wrap : Bool = false,
       )
       end
 
@@ -90,6 +140,8 @@ module Luster
                      @emissive_max_size
                    when Slot::Data, Slot::Unknown
                      @data_max_size
+                   when Slot::Skybox
+                     @sky_max_size
                    end
         slot_cap || @max_size
       end
@@ -102,10 +154,15 @@ module Luster
           {"orm_max_size", @orm_max_size},
           {"emissive_max_size", @emissive_max_size},
           {"data_max_size", @data_max_size},
+          {"sky_max_size", @sky_max_size},
+          {"sky_face_size", @sky_face_size},
         }.each do |label, val|
           if px = val
             raise ValidationError.new("#{label} must be positive (got #{px})") if px <= 0
           end
+        end
+        if exp = @sky_exposure
+          raise ValidationError.new("sky_exposure must be finite (got #{exp})") unless exp.finite?
         end
         if @quality < 1 || @quality > 100
           raise ValidationError.new("quality must be in 1..100 (got #{@quality})")
@@ -115,6 +172,9 @@ module Luster
         end
         unless @bit_depth == 8 || @bit_depth == 16
           raise ValidationError.new("bit_depth must be 8 or 16 (got #{@bit_depth})")
+        end
+        if !@height_strength.finite? || @height_strength < 0.0_f32
+          raise ValidationError.new("height_strength must be >= 0 (got #{@height_strength})")
         end
       end
 
@@ -145,6 +205,16 @@ module Luster
           io << "|lossless=" << (@lossless.nil? ? "" : @lossless)
           io << "|png_compression=" << @png_compression.label
           io << "|include_unmatched=" << @include_unmatched
+          io << "|h2n=" << @height_to_normal
+          io << "|h_filter=" << @height_filter.label
+          io << "|h_strength=" << @height_strength
+          io << "|h_wrap=" << @height_wrap
+          io << "|sky_max_size=" << (@sky_max_size || "")
+          io << "|sky_exp=" << (@sky_exposure || "")
+          io << "|sky_tm=" << @sky_tonemap
+          io << "|sky_fmt=" << (@sky_format.try(&.label) || "")
+          io << "|sky_layout=" << (@sky_layout.try(&.label) || "")
+          io << "|sky_face=" << (@sky_face_size || "")
         end
       end
     end
@@ -159,6 +229,12 @@ module Luster
       property orm_max_size : Int32?
       property emissive_max_size : Int32?
       property data_max_size : Int32?
+      property sky_max_size : Int32?
+      property sky_exposure : Float32?
+      property sky_tonemap : Transforms::Sky::ToneMap?
+      property sky_format : Format?
+      property sky_layout : SkyLayout?
+      property sky_face_size : Int32?
       property format : Format?
       property quality : Int32?
       property filter : Transforms::Resize::Filter?
@@ -176,6 +252,10 @@ module Luster
       property lossless : Bool?
       property png_compression : PngCompression?
       property include_unmatched : Bool?
+      property height_to_normal : Bool?
+      property height_filter : Transforms::Normal::HeightFilter?
+      property height_strength : Float32?
+      property height_wrap : Bool?
 
       def initialize(
         @target : Target? = nil,
@@ -186,6 +266,12 @@ module Luster
         @orm_max_size : Int32? = nil,
         @emissive_max_size : Int32? = nil,
         @data_max_size : Int32? = nil,
+        @sky_max_size : Int32? = nil,
+        @sky_exposure : Float32? = nil,
+        @sky_tonemap : Transforms::Sky::ToneMap? = nil,
+        @sky_format : Format? = nil,
+        @sky_layout : SkyLayout? = nil,
+        @sky_face_size : Int32? = nil,
         @format : Format? = nil,
         @quality : Int32? = nil,
         @filter : Transforms::Resize::Filter? = nil,
@@ -203,6 +289,10 @@ module Luster
         @lossless : Bool? = nil,
         @png_compression : PngCompression? = nil,
         @include_unmatched : Bool? = nil,
+        @height_to_normal : Bool? = nil,
+        @height_filter : Transforms::Normal::HeightFilter? = nil,
+        @height_strength : Float32? = nil,
+        @height_wrap : Bool? = nil,
       )
       end
 
@@ -221,6 +311,11 @@ module Luster
         bd = @bit_depth
         pc = @png_compression
         iu = @include_unmatched
+        h2n = @height_to_normal
+        hf = @height_filter
+        hs = @height_strength
+        hw = @height_wrap
+        stm = @sky_tonemap
 
         CookOptions.new(
           output_dir: output_dir,
@@ -232,6 +327,12 @@ module Luster
           orm_max_size: @orm_max_size,
           emissive_max_size: @emissive_max_size,
           data_max_size: @data_max_size,
+          sky_max_size: @sky_max_size,
+          sky_exposure: @sky_exposure,
+          sky_tonemap: stm.nil? ? Transforms::Sky::ToneMap::None : stm,
+          sky_format: @sky_format,
+          sky_layout: @sky_layout,
+          sky_face_size: @sky_face_size,
           format: fmt.nil? ? Format::PNG : fmt,
           quality: q.nil? ? 90 : q,
           filter: flt.nil? ? Transforms::Resize::Filter::Lanczos : flt,
@@ -250,7 +351,11 @@ module Luster
           bit_depth: bd.nil? ? 8 : bd,
           lossless: @lossless,
           png_compression: pc.nil? ? PngCompression::Default : pc,
-          include_unmatched: iu.nil? ? false : iu
+          include_unmatched: iu.nil? ? false : iu,
+          height_to_normal: h2n.nil? ? true : h2n,
+          height_filter: hf.nil? ? Transforms::Normal::HeightFilter::Sobel : hf,
+          height_strength: hs.nil? ? 1.0_f32 : hs,
+          height_wrap: hw.nil? ? false : hw
         )
       end
     end
@@ -340,6 +445,8 @@ module Luster
           outputs << data_out
         end
 
+        outputs.concat(cook_skybox_slot(set, options, warnings))
+
         has_material_textures = !(albedo_out.nil? && orm_out.nil? && normal_out.nil? && emissive_out.nil?)
         if has_material_textures && options.target.try(&.godot4?) && options.emit_material?
           if res_root = options.res_root
@@ -413,7 +520,7 @@ module Luster
         set_out_dir : String,
         already_cooked_shared : ::Set(String)?,
       ) : String?
-        return unless has_normal_input?(set)
+        return unless has_normal_input?(set, options)
 
         is_shared_normal = set.shared_slot?(Slot::NormalGL) || set.shared_slot?(Slot::NormalDX)
         out_path = if is_shared_normal
@@ -474,8 +581,182 @@ module Luster
         out_path
       end
 
-      def self.has_normal_input?(set : Set) : Bool
-        !set[Slot::NormalGL].nil? || !set[Slot::NormalDX].nil? || !set[Slot::Height].nil?
+      private def self.cook_skybox_slot(set : Set, options : CookOptions, warnings : Array(String)) : Array(String)
+        sky_path = set[Slot::Skybox]
+        return [] of String unless sky_path
+
+        if File.extname(sky_path).downcase == ".exr"
+          raise FormatError.new("OpenEXR (.exr) skybox '#{sky_path}' is not supported by pure-Crystal luster; convert to Radiance .hdr")
+        end
+
+        input_fmt = Format.from_extension?(sky_path)
+        input_data : Luster::Cubemap | Image = if input_fmt && input_fmt.gpu_container?
+          container = Luster.read_container(sky_path)
+          container.cubemap? ? container.cubemap : container.base_image
+        else
+          cs = input_fmt == Format::HDR ? ColorSpace::HDR : ColorSpace::SRGB
+          img = Luster.read(sky_path, color_space: cs)
+          if cross_layout = Transforms::Sky.detect_cross_layout?(img.width, img.height)
+            Transforms::Sky.cross_to_cubemap(img, layout: cross_layout)
+          else
+            img
+          end
+        end
+
+        layout = options.sky_layout || SkyLayout::Equirect
+        cap = options.effective_max_size(Slot::Skybox)
+        exposure = options.sky_exposure
+        tonemap = options.sky_tonemap
+
+        if layout.equirect?
+          equirect = case input_data
+                     in Luster::Cubemap
+                       Transforms::Sky.cubemap_to_equirect(input_data, width: cap)
+                     in Image
+                       input_data
+                     end
+          processed = Transforms::Resize.call(equirect, max_size: cap, filter: options.filter)
+          apply_sky_adjustments!(processed, exposure, tonemap)
+          out_fmt = options.sky_format || (processed.color_space.hdr? ? Format::HDR : options.format)
+          out_path = File.join(options.output_dir, "#{set.name}#{out_fmt.extension}")
+          write_sky_single(out_path, processed, out_fmt, options)
+          return [out_path]
+        end
+
+        face_sz = options.sky_face_size || cap
+        cmap = case input_data
+               in Luster::Cubemap
+                 input_data
+               in Image
+                 Transforms::Sky.equirect_to_cubemap(input_data, face_size: face_sz)
+               end
+        if fs = face_sz
+          if cmap.face_size != fs
+            resized_faces = cmap.faces.map { |face| Transforms::Resize.call(face, width: fs, height: fs, filter: options.filter) }
+            cmap = Luster::Cubemap.new(resized_faces)
+          end
+        end
+
+        adjusted_faces = cmap.faces.map { |face| apply_sky_adjustments!(face.clone, exposure, tonemap) }
+        cmap = Luster::Cubemap.new(adjusted_faces)
+
+        if layout.cubemap?
+          out_fmt = options.sky_format || (cmap[0].color_space.hdr? ? Format::HDR : options.format)
+          if out_fmt.gpu_container?
+            out_path = File.join(options.output_dir, "#{set.name}#{out_fmt.extension}")
+            levels = options.mips? ? Transforms::Mips.generate_cubemap(cmap) : [cmap.faces]
+            if out_fmt.ktx2? && (km = options.ktx2_mode)
+              unless km.hdr?
+                raise ValidationError.new("Cubemap BasisU KTX2 encoding requires an HDR mode (uastc_hdr_4x4 or uastc_hdr_6x6i), got '#{km.label}'")
+              end
+              Luster.atomic_write(out_path) do |io|
+                Codec::BasisU.encode_ktx2_hdr(levels, io, mode: km, quality: options.quality, gen_mips: options.mips?)
+              end
+            else
+              pf = options.pixel_format || (cmap[0].color_space.hdr? ? GPUPixelFormat::RGBA16F : nil)
+              Luster.write_gpu_container(
+                out_path,
+                levels,
+                format: out_fmt,
+                pixel_format: pf,
+                supercompression: options.supercompression,
+                atomic: true
+              )
+            end
+            return [out_path]
+          else
+            outs = [] of String
+            Luster::Cubemap::FACE_NAMES.each_with_index do |face_name, idx|
+              face_path = File.join(options.output_dir, "#{set.name}_#{face_name}#{out_fmt.extension}")
+              Luster.write(
+                face_path,
+                cmap[idx],
+                format: out_fmt,
+                quality: options.quality,
+                bit_depth: options.bit_depth,
+                lossless: options.lossless,
+                atomic: true,
+                png_compression: options.png_compression
+              )
+              outs << face_path
+            end
+            return outs
+          end
+        end
+
+        cross_layout = case layout
+                       in SkyLayout::Cross  then Transforms::Sky::CrossLayout::Horizontal
+                       in SkyLayout::VCross then Transforms::Sky::CrossLayout::Vertical
+                       in SkyLayout::Strip  then Transforms::Sky::CrossLayout::Strip
+                       in SkyLayout::Equirect, SkyLayout::Cubemap
+                         Transforms::Sky::CrossLayout::Horizontal
+                       end
+        cross_img = Transforms::Sky.cubemap_to_cross(cmap, layout: cross_layout)
+        out_fmt = options.sky_format || (cross_img.color_space.hdr? ? Format::HDR : options.format)
+        out_path = File.join(options.output_dir, "#{set.name}#{out_fmt.extension}")
+        write_sky_single(out_path, cross_img, out_fmt, options)
+        [out_path]
+      end
+
+      def self.apply_sky_adjustments!(img : Image, exposure : Float32?, tonemap : Transforms::Sky::ToneMap) : Image
+        if stops = exposure
+          Transforms::Sky.adjust_exposure!(img, stops)
+        end
+        unless tonemap.none?
+          Transforms::Sky.tonemap!(img, tonemap)
+        end
+        img
+      end
+
+      def self.write_sky_single(path : String, image : Image, out_fmt : Format, options : CookOptions) : Nil
+        if out_fmt.ktx2? && (km = options.ktx2_mode)
+          if km.hdr?
+            levels = options.mips? ? Transforms::Mips.generate(image, filter: options.filter).map { |lvl| [lvl] } : [[image]]
+            Luster.atomic_write(path) do |io|
+              Codec::BasisU.encode_ktx2_hdr(levels, io, mode: km, quality: options.quality, gen_mips: options.mips?)
+            end
+          else
+            Luster.write_basisu_ktx2(
+              path,
+              image,
+              mode: km,
+              is_data: image.color_space.linear?,
+              is_normal: false,
+              quality: options.quality,
+              gen_mips: options.mips?,
+              atomic: true,
+              rdo: options.ktx2_rdo?
+            )
+          end
+        elsif out_fmt.gpu_container?
+          levels = options.mips? ? Transforms::Mips.generate(image, filter: options.filter).map { |lvl| [lvl] } : [[image]]
+          pf = options.pixel_format || (image.color_space.hdr? ? GPUPixelFormat::RGBA16F : nil)
+          Luster.write_gpu_container(
+            path,
+            levels,
+            format: out_fmt,
+            pixel_format: pf,
+            supercompression: options.supercompression,
+            atomic: true
+          )
+        else
+          Luster.write(
+            path,
+            image,
+            format: out_fmt,
+            quality: options.quality,
+            bit_depth: options.bit_depth,
+            lossless: options.lossless,
+            atomic: true,
+            png_compression: options.png_compression
+          )
+        end
+      end
+
+      def self.has_normal_input?(set : Set, options : CookOptions? = nil) : Bool
+        !set[Slot::NormalGL].nil? ||
+          !set[Slot::NormalDX].nil? ||
+          ((options.nil? || options.height_to_normal?) && !set[Slot::Height].nil?)
       end
 
       def self.build_normal(set : Set, options : CookOptions) : Image?
@@ -492,9 +773,14 @@ module Luster
           return Transforms::Resize.call(img, max_size: normal_cap, filter: options.filter, normal_map: true)
         end
 
-        if height_path = set[Slot::Height]
+        if options.height_to_normal? && (height_path = set[Slot::Height])
           img = Luster.read(height_path, color_space: ColorSpace::Linear)
-          norm = Transforms::Normal.from_height(img)
+          norm = Transforms::Normal.from_height(
+            img,
+            strength: options.height_strength,
+            filter: options.height_filter,
+            wrap: options.height_wrap?
+          )
           return Transforms::Resize.call(norm, max_size: normal_cap, filter: options.filter, normal_map: true)
         end
 

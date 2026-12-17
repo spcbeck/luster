@@ -30,6 +30,7 @@ module Luster
           lossless : Bool? = nil
           png_compression = PngCompression::Default
           strict = false
+          decode_limits = Formatters::DecodeLimitArgs.new
           show_help = false
           positionals = [] of String
 
@@ -65,6 +66,7 @@ module Luster
             opt_parser.on("--bit-depth BITS", "PNG bit depth: 8 (default) or 16") { |v| bit_depth = v.to_i32 }
             opt_parser.on("--png-compression MODE", "PNG compression: default, fast, best, or none") { |v| png_compression = PngCompression.parse(v) }
             opt_parser.on("--strict", "Error on mismatched input dimensions instead of resampling") { strict = true }
+            decode_limits.register(opt_parser)
             opt_parser.on("-h", "--help", "Show help") { show_help = true }
             opt_parser.unknown_args do |remaining|
               positionals.concat(remaining)
@@ -91,39 +93,41 @@ module Luster
           end
 
           warnings = [] of String
-          result = if orm_mode
-                     Transforms::Pack.orm_files(
-                       ao_path: ao_path,
-                       roughness_path: rough_path,
-                       glossiness_path: gloss_path,
-                       metallic_path: metal_path,
-                       width: width,
-                       height: height,
-                       max_size: max_size,
-                       strict: strict,
-                       warnings: warnings
-                     )
-                   else
-                     if r_spec.nil? && g_spec.nil? && b_spec.nil? && a_spec.nil?
-                       stderr.puts "Error: specify --orm or at least one channel source (--r/--g/--b/--a)"
-                       return 1
-                     end
-                     r_src = resolve_file_channel_source(r_spec, 0.0_f32, invert_r)
-                     g_src = resolve_file_channel_source(g_spec, 0.0_f32, invert_g)
-                     b_src = resolve_file_channel_source(b_spec, 0.0_f32, invert_b)
-                     a_src = resolve_file_channel_source(a_spec, 1.0_f32, invert_a)
-                     Transforms::Pack.pack_files(
-                       r: r_src,
-                       g: g_src,
-                       b: b_src,
-                       a: a_src,
-                       width: width,
-                       height: height,
-                       max_size: max_size,
-                       strict: strict,
-                       warnings: warnings
-                     )
-                   end
+          result = decode_limits.with_limits do
+            if orm_mode
+              Transforms::Pack.orm_files(
+                ao_path: ao_path,
+                roughness_path: rough_path,
+                glossiness_path: gloss_path,
+                metallic_path: metal_path,
+                width: width,
+                height: height,
+                max_size: max_size,
+                strict: strict,
+                warnings: warnings
+              )
+            else
+              if r_spec.nil? && g_spec.nil? && b_spec.nil? && a_spec.nil?
+                stderr.puts "Error: specify --orm or at least one channel source (--r/--g/--b/--a)"
+                return 1
+              end
+              r_src = resolve_file_channel_source(r_spec, 0.0_f32, invert_r)
+              g_src = resolve_file_channel_source(g_spec, 0.0_f32, invert_g)
+              b_src = resolve_file_channel_source(b_spec, 0.0_f32, invert_b)
+              a_src = resolve_file_channel_source(a_spec, 1.0_f32, invert_a)
+              Transforms::Pack.pack_files(
+                r: r_src,
+                g: g_src,
+                b: b_src,
+                a: a_src,
+                width: width,
+                height: height,
+                max_size: max_size,
+                strict: strict,
+                warnings: warnings
+              )
+            end
+          end
 
           warnings.each { |w| stderr.puts "Warning: #{w}" }
           fmt = Formatters.resolve_output_format(out_file, explicit_format)

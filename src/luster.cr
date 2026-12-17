@@ -25,12 +25,29 @@ require "./luster/inspector"
 require "./luster/checker"
 require "./luster/pbr/set"
 require "./luster/pbr/build_cache"
-require "./luster/pbr/runner"
 require "./luster/pbr/manifest"
+require "./luster/pbr/runner"
 
 # Pure-Crystal PBR & game texture pipeline library and CLI.
 module Luster
   VERSION = "0.11.0"
+
+  # Returns the active decode dimension/memory safety limits.
+  def self.decode_limits : DecodeLimits
+    Codec.decode_limits
+  end
+
+  # Sets the active decode dimension/memory safety limits.
+  def self.decode_limits=(limits : DecodeLimits) : DecodeLimits
+    Codec.decode_limits = limits
+  end
+
+  # Temporarily overrides decode limits for the duration of the block.
+  def self.with_decode_limits(limits : DecodeLimits, &)
+    Codec.with_decode_limits(limits) do
+      yield
+    end
+  end
 
   # Decodes raw image bytes into a linear-light `Luster::Image`.
   def self.decode(bytes : Bytes, color_space : ColorSpace? = nil, format : Format? = nil, filename : String? = nil) : Image

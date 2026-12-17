@@ -9,6 +9,65 @@ module Luster
 
       alias BuildCache = PBR::BuildCache
 
+      class HeightToNormalConfig
+        include YAML::Serializable
+
+        getter? enabled : Bool? = nil
+        getter filter : String? = nil
+        getter strength : Float32? = nil
+        getter? wrap : Bool? = nil
+
+        def initialize
+        end
+
+        def validate!(context : String) : Nil
+          if f = @filter
+            Transforms::Normal::HeightFilter.parse(f)
+          end
+          if s = @strength
+            if !s.finite? || s < 0.0_f32
+              raise ValidationError.new("#{context}: height_to_normal.strength must be >= 0 (got #{s})")
+            end
+          end
+        end
+      end
+
+      class SkyboxConfig
+        include YAML::Serializable
+
+        getter? enabled : Bool? = nil
+        getter max_size : Int32? = nil
+        getter exposure : Float32? = nil
+        getter tonemap : String? = nil
+        getter format : String? = nil
+        getter layout : String? = nil
+        getter face_size : Int32? = nil
+
+        def initialize
+        end
+
+        def validate!(context : String) : Nil
+          if ms = @max_size
+            raise ValidationError.new("#{context}: skybox.max_size must be positive (got #{ms})") if ms <= 0
+          end
+          if fs = @face_size
+            raise ValidationError.new("#{context}: skybox.face_size must be positive (got #{fs})") if fs <= 0
+          end
+          if exp = @exposure
+            raise ValidationError.new("#{context}: skybox.exposure must be finite (got #{exp})") unless exp.finite?
+          end
+          if tm = @tonemap
+            Transforms::Sky::ToneMap.parse(tm)
+          end
+          if fmt = @format
+            Format.parse(fmt)
+          end
+          if ly = @layout
+            SkyLayout.parse(ly)
+          end
+        end
+      end
+
       module OptionFields
         getter max_size : Int32?
         getter color_max_size : Int32?
@@ -16,6 +75,13 @@ module Luster
         getter orm_max_size : Int32?
         getter emissive_max_size : Int32?
         getter data_max_size : Int32?
+        getter sky_max_size : Int32?
+        getter sky_exposure : Float32?
+        getter sky_tonemap : String?
+        getter sky_format : String?
+        getter sky_layout : String?
+        getter sky_face_size : Int32?
+        getter skybox : (Bool | SkyboxConfig)?
         getter format : String?
         getter quality : Int32?
         getter filter : String?
@@ -33,6 +99,65 @@ module Luster
         getter? lossless : Bool?
         getter png_compression : String?
         getter? include_unmatched : Bool?
+        getter height_to_normal : (Bool | HeightToNormalConfig)?
+        getter height_filter : String?
+        getter height_strength : Float32?
+        getter? height_wrap : Bool?
+
+        def resolved_height_to_normal : Bool?
+          case h = height_to_normal
+          when Bool
+            h
+          when HeightToNormalConfig
+            h.enabled?.nil? ? true : h.enabled?
+          end
+        end
+
+        def resolved_height_filter : String?
+          height_filter || height_to_normal.as?(HeightToNormalConfig).try(&.filter)
+        end
+
+        def resolved_height_strength : Float32?
+          height_strength || height_to_normal.as?(HeightToNormalConfig).try(&.strength)
+        end
+
+        def resolved_height_wrap : Bool?
+          val = height_wrap?
+          val.nil? ? height_to_normal.as?(HeightToNormalConfig).try(&.wrap?) : val
+        end
+
+        def resolved_skybox_enabled : Bool?
+          case sb = skybox
+          when Bool
+            sb
+          when SkyboxConfig
+            sb.enabled?.nil? ? true : sb.enabled?
+          end
+        end
+
+        def resolved_sky_max_size : Int32?
+          sky_max_size || skybox.as?(SkyboxConfig).try(&.max_size)
+        end
+
+        def resolved_sky_exposure : Float32?
+          sky_exposure || skybox.as?(SkyboxConfig).try(&.exposure)
+        end
+
+        def resolved_sky_tonemap : String?
+          sky_tonemap || skybox.as?(SkyboxConfig).try(&.tonemap)
+        end
+
+        def resolved_sky_format : String?
+          sky_format || skybox.as?(SkyboxConfig).try(&.format)
+        end
+
+        def resolved_sky_layout : String?
+          sky_layout || skybox.as?(SkyboxConfig).try(&.layout)
+        end
+
+        def resolved_sky_face_size : Int32?
+          sky_face_size || skybox.as?(SkyboxConfig).try(&.face_size)
+        end
 
         def validate_options!(context : String) : Nil
           {
@@ -42,10 +167,27 @@ module Luster
             {"orm_max_size", orm_max_size},
             {"emissive_max_size", emissive_max_size},
             {"data_max_size", data_max_size},
+            {"sky_max_size", sky_max_size},
+            {"sky_face_size", sky_face_size},
           }.each do |label, val|
             if px = val
               raise ValidationError.new("#{context}: #{label} must be positive (got #{px})") if px <= 0
             end
+          end
+          if exp = sky_exposure
+            raise ValidationError.new("#{context}: sky_exposure must be finite (got #{exp})") unless exp.finite?
+          end
+          if stm = sky_tonemap
+            Transforms::Sky::ToneMap.parse(stm)
+          end
+          if sfmt = sky_format
+            Format.parse(sfmt)
+          end
+          if sly = sky_layout
+            SkyLayout.parse(sly)
+          end
+          if sb = skybox.as?(SkyboxConfig)
+            sb.validate!(context)
           end
           if fmt = format
             Format.parse(fmt)
@@ -77,6 +219,17 @@ module Luster
           if pc = png_compression
             PngCompression.parse(pc)
           end
+          if h2n = height_to_normal.as?(HeightToNormalConfig)
+            h2n.validate!(context)
+          end
+          if hf = height_filter
+            Transforms::Normal::HeightFilter.parse(hf)
+          end
+          if hs = height_strength
+            if !hs.finite? || hs < 0.0_f32
+              raise ValidationError.new("#{context}: height_strength must be >= 0 (got #{hs})")
+            end
+          end
         end
       end
 
@@ -100,6 +253,38 @@ module Luster
         end
       end
 
+      class SkyboxEntry
+        include YAML::Serializable
+        include OptionFields
+
+        getter name : String
+        getter source : String
+        getter output : String
+        getter exposure : Float32? = nil
+        getter tonemap : String? = nil
+        getter layout : String? = nil
+        getter face_size : Int32? = nil
+
+        def initialize(@name : String, @source : String, @output : String)
+        end
+
+        def validate_skybox!(context : String) : Nil
+          validate_options!(context)
+          if exp = @exposure
+            raise ValidationError.new("#{context}: exposure must be finite (got #{exp})") unless exp.finite?
+          end
+          if tm = @tonemap
+            Transforms::Sky::ToneMap.parse(tm)
+          end
+          if ly = @layout
+            SkyLayout.parse(ly)
+          end
+          if fs = @face_size
+            raise ValidationError.new("#{context}: face_size must be positive (got #{fs})") if fs <= 0
+          end
+        end
+      end
+
       class RuleEntry
         include YAML::Serializable
         include OptionFields
@@ -120,6 +305,7 @@ module Luster
         getter orm_max_size : Int32?
         getter emissive_max_size : Int32?
         getter data_max_size : Int32?
+        getter sky_max_size : Int32?
         getter? pot : Bool?
         getter max_vram : String?
         getter vram_format : String?
@@ -141,6 +327,7 @@ module Luster
             {"orm_max_size", @orm_max_size},
             {"emissive_max_size", @emissive_max_size},
             {"data_max_size", @data_max_size},
+            {"sky_max_size", @sky_max_size},
           }.each do |label, val|
             if px = val
               raise ValidationError.new("manifest check: #{label} must be positive (got #{px})") if px <= 0
@@ -162,6 +349,13 @@ module Luster
         property orm_max_size : Int32? = nil
         property emissive_max_size : Int32? = nil
         property data_max_size : Int32? = nil
+        property sky_max_size : Int32? = nil
+        property sky_exposure : Float32? = nil
+        property sky_tonemap : String? = nil
+        property sky_format : String? = nil
+        property sky_layout : String? = nil
+        property sky_face_size : Int32? = nil
+        property skybox_enabled : Bool? = nil
         property format : String? = nil
         property quality : Int32? = nil
         property filter : String? = nil
@@ -179,6 +373,10 @@ module Luster
         property lossless : Bool? = nil
         property png_compression : String? = nil
         property include_unmatched : Bool? = nil
+        property height_to_normal : Bool? = nil
+        property height_filter : String? = nil
+        property height_strength : Float32? = nil
+        property height_wrap : Bool? = nil
 
         def apply!(src : OptionFields) : Nil
           @max_size = src.max_size unless src.max_size.nil?
@@ -204,17 +402,202 @@ module Luster
           @lossless = src.lossless? unless src.lossless?.nil?
           @png_compression = src.png_compression unless src.png_compression.nil?
           @include_unmatched = src.include_unmatched? unless src.include_unmatched?.nil?
+          h2n = src.resolved_height_to_normal
+          @height_to_normal = h2n unless h2n.nil?
+          hf = src.resolved_height_filter
+          @height_filter = hf unless hf.nil?
+          hs = src.resolved_height_strength
+          @height_strength = hs unless hs.nil?
+          hw = src.resolved_height_wrap
+          @height_wrap = hw unless hw.nil?
+          sbe = src.resolved_skybox_enabled
+          @skybox_enabled = sbe unless sbe.nil?
+          sms = src.resolved_sky_max_size
+          @sky_max_size = sms unless sms.nil?
+          sexp = src.resolved_sky_exposure
+          @sky_exposure = sexp unless sexp.nil?
+          stm = src.resolved_sky_tonemap
+          @sky_tonemap = stm unless stm.nil?
+          sfmt = src.resolved_sky_format
+          @sky_format = sfmt unless sfmt.nil?
+          sly = src.resolved_sky_layout
+          @sky_layout = sly unless sly.nil?
+          sfs = src.resolved_sky_face_size
+          @sky_face_size = sfs unless sfs.nil?
+        end
+
+        def overlay_on(base : CookOptions) : {CookOptions, Format?}
+          explicit_fmt = @format.try { |fmt_str| Format.parse(fmt_str) }
+          opts = base
+          opts.max_size = @max_size unless @max_size.nil?
+          opts.color_max_size = @color_max_size unless @color_max_size.nil?
+          opts.normal_max_size = @normal_max_size unless @normal_max_size.nil?
+          opts.orm_max_size = @orm_max_size unless @orm_max_size.nil?
+          opts.emissive_max_size = @emissive_max_size unless @emissive_max_size.nil?
+          opts.data_max_size = @data_max_size unless @data_max_size.nil?
+          opts.sky_max_size = @sky_max_size unless @sky_max_size.nil?
+          opts.sky_exposure = @sky_exposure unless @sky_exposure.nil?
+          if stm = @sky_tonemap
+            opts.sky_tonemap = Transforms::Sky::ToneMap.parse(stm)
+          end
+          if sfmt = @sky_format
+            opts.sky_format = Format.parse(sfmt)
+          end
+          if sly = @sky_layout
+            opts.sky_layout = SkyLayout.parse(sly)
+          end
+          opts.sky_face_size = @sky_face_size unless @sky_face_size.nil?
+          if fmt = explicit_fmt
+            opts.format = fmt
+          end
+          if q = @quality
+            opts.quality = q
+          end
+          if flt_str = @filter
+            opts.filter = Transforms::Resize::Filter.parse(flt_str)
+          end
+          if norm_str = @normal_convention
+            opts.normal_convention = NormalConvention.parse(norm_str)
+          end
+          unless @bleed.nil?
+            opts.bleed = @bleed == true
+          end
+          if br = @bleed_radius
+            opts.bleed_radius = br
+          end
+          unless @emit_material.nil?
+            opts.emit_material = @emit_material == true
+          end
+          unless @strict.nil?
+            opts.strict = @strict == true
+          end
+          unless @mips.nil?
+            opts.mips = @mips == true
+          end
+          if pf_str = @pixel_format
+            opts.pixel_format = GPUPixelFormat.parse(pf_str)
+          end
+          if sc_str = @supercompression
+            opts.supercompression = Codec::KTX2::Supercompression.parse(sc_str)
+          end
+          if km_str = @ktx2_mode
+            opts.ktx2_mode = Ktx2Mode.parse(km_str)
+          end
+          unless @ktx2_rdo.nil?
+            opts.ktx2_rdo = @ktx2_rdo == true
+          end
+          if bd = @bit_depth
+            opts.bit_depth = bd
+          end
+          unless @lossless.nil?
+            opts.lossless = @lossless
+          end
+          if pc_str = @png_compression
+            opts.png_compression = PngCompression.parse(pc_str)
+          end
+          unless @include_unmatched.nil?
+            opts.include_unmatched = @include_unmatched == true
+          end
+          unless @height_to_normal.nil?
+            opts.height_to_normal = @height_to_normal == true
+          end
+          if hf_str = @height_filter
+            opts.height_filter = Transforms::Normal::HeightFilter.parse(hf_str)
+          end
+          if hs = @height_strength
+            opts.height_strength = hs
+          end
+          unless @height_wrap.nil?
+            opts.height_wrap = @height_wrap == true
+          end
+          {opts, explicit_fmt}
+        end
+      end
+
+      # Per-folder `.luster.yml` / `luster.yml` override file discovered during directory cooking.
+      class LocalConfig
+        include YAML::Serializable
+        include OptionFields
+
+        getter version : Int32? = nil
+        getter exclude : Array(String)? = nil
+        getter defaults : Defaults? = nil
+        getter rules : Array(RuleEntry)? = nil
+
+        def initialize
+        end
+
+        def self.load(path : String) : LocalConfig
+          raise Error.new("Local config '#{path}' not found") unless File.file?(path)
+          raw = begin
+            File.read(path)
+          rescue ex : File::Error
+            raise Error.new("Cannot read local config '#{path}': #{ex.message}")
+          end
+          cfg = from_yaml(raw)
+          cfg.validate!(path)
+          cfg
+        rescue ex : YAML::ParseException
+          raise ValidationError.new("Invalid local config YAML/JSON in '#{path}': #{ex.message}")
+        end
+
+        def validate!(path : String) : Nil
+          if v = @version
+            raise ValidationError.new("Unsupported config version #{v} in '#{path}' (expected 1)") unless v == 1
+          end
+          validate_options!("local config '#{path}'")
+          @defaults.try(&.validate_options!("local config '#{path}' defaults"))
+          @rules.try &.each_with_index do |rule, idx|
+            rule.validate_options!("local config '#{path}' rule ##{idx + 1} ('#{rule.match}')")
+          end
+        end
+
+        def excluded?(path : String) : Bool
+          if ex_list = @exclude
+            return ex_list.any? { |pat| Glob.match?(pat, path) }
+          end
+          false
+        end
+
+        def apply_to(base : CookOptions, path : String) : {CookOptions, Format?}
+          merged = merge_for(path)
+          merged.overlay_on(base)
+        end
+
+        def skybox_enabled_for?(path : String) : Bool
+          merge_for(path).skybox_enabled == true
+        end
+
+        private def merge_for(path : String) : MergedOptionValues
+          merged = MergedOptionValues.new
+          if defs = @defaults
+            merged.apply!(defs)
+          end
+          merged.apply!(self)
+          if rule_list = @rules
+            rule_list.each do |rule|
+              next unless Glob.match?(rule.match, path)
+              if rule_ex = rule.exclude
+                next if rule_ex.any? { |pat| Glob.match?(pat, path) }
+              end
+              merged.apply!(rule)
+            end
+          end
+          merged
         end
       end
 
       getter version : Int32 = 1
       getter target : String?
       getter res_root : String?
+      getter max_pixels : Int64? = nil
+      getter max_decoded_mb : Int32? = nil
       getter? include_unmatched : Bool? = nil
       getter exclude : Array(String)? = nil
       getter defaults : Defaults?
       getter rules : Array(RuleEntry)? = nil
       getter sets : Array(SetEntry) = [] of SetEntry
+      getter skyboxes : Array(SkyboxEntry) = [] of SkyboxEntry
       getter check : CheckSection? = nil
 
       def self.load(path : String) : Manifest
@@ -233,6 +616,12 @@ module Luster
 
       def validate! : Nil
         raise ValidationError.new("Unsupported manifest version #{@version} (expected 1)") unless @version == 1
+        if px = @max_pixels
+          raise ValidationError.new("manifest max_pixels must be positive (got #{px})") if px <= 0_i64
+        end
+        if mb = @max_decoded_mb
+          raise ValidationError.new("manifest max_decoded_mb must be positive (got #{mb})") if mb <= 0
+        end
         if t = @target
           Target.parse(t)
         end
@@ -242,6 +631,9 @@ module Luster
         end
         @sets.each do |entry|
           entry.validate_options!("manifest set '#{entry.name}'")
+        end
+        @skyboxes.each do |entry|
+          entry.validate_skybox!("manifest skybox '#{entry.name}'")
         end
         @check.try(&.validate!)
       end
@@ -288,6 +680,10 @@ module Luster
         sc = overrides.supercompression || merged.supercompression.try { |sc_str| Codec::KTX2::Supercompression.parse(sc_str) } || Codec::KTX2::Supercompression::None
         km = overrides.ktx2_mode || merged.ktx2_mode.try { |km_str| Ktx2Mode.parse(km_str) }
         pc = overrides.png_compression || merged.png_compression.try { |pc_str| PngCompression.parse(pc_str) } || PngCompression::Default
+        hf = overrides.height_filter || merged.height_filter.try { |hf_str| Transforms::Normal::HeightFilter.parse(hf_str) } || Transforms::Normal::HeightFilter::Sobel
+        stm = overrides.sky_tonemap || merged.sky_tonemap.try { |tm_str| Transforms::Sky::ToneMap.parse(tm_str) } || Transforms::Sky::ToneMap::None
+        sfmt = overrides.sky_format || merged.sky_format.try { |fmt_str| Format.parse(fmt_str) }
+        sly = overrides.sky_layout || merged.sky_layout.try { |ly_str| SkyLayout.parse(ly_str) }
         effective_target = overrides.target || @target.try { |target_str| Target.parse(target_str) }
 
         opts = CookOptions.new(
@@ -300,6 +696,12 @@ module Luster
           orm_max_size: overrides.orm_max_size || merged.orm_max_size,
           emissive_max_size: overrides.emissive_max_size || merged.emissive_max_size,
           data_max_size: overrides.data_max_size || merged.data_max_size,
+          sky_max_size: overrides.sky_max_size || merged.sky_max_size,
+          sky_exposure: overrides.sky_exposure || merged.sky_exposure,
+          sky_tonemap: stm,
+          sky_format: sfmt,
+          sky_layout: sly,
+          sky_face_size: overrides.sky_face_size || merged.sky_face_size,
           format: explicit_fmt || Format::PNG,
           quality: overrides.quality || merged.quality || 90,
           filter: filter,
@@ -318,9 +720,32 @@ module Luster
           bit_depth: overrides.bit_depth || merged.bit_depth || 8,
           lossless: coalesce_optional_bool(overrides.lossless, merged.lossless),
           png_compression: pc,
-          include_unmatched: coalesce_bool(overrides.include_unmatched, merged.include_unmatched, default: false)
+          include_unmatched: coalesce_bool(overrides.include_unmatched, merged.include_unmatched, default: false),
+          height_to_normal: coalesce_bool(overrides.height_to_normal, merged.height_to_normal, default: true),
+          height_filter: hf,
+          height_strength: overrides.height_strength || merged.height_strength || 1.0_f32,
+          height_wrap: coalesce_bool(overrides.height_wrap, merged.height_wrap, default: false)
         )
         {opts, explicit_fmt}
+      end
+
+      def skybox_enabled_for?(path : String) : Bool
+        enabled = false
+        if defs = @defaults
+          sbe = defs.resolved_skybox_enabled
+          enabled = sbe unless sbe.nil?
+        end
+        if rule_list = @rules
+          rule_list.each do |rule|
+            next unless Glob.match?(rule.match, path)
+            if rule_ex = rule.exclude
+              next if rule_ex.any? { |pat| Glob.match?(pat, path) }
+            end
+            sbe = rule.resolved_skybox_enabled
+            enabled = sbe unless sbe.nil?
+          end
+        end
+        enabled
       end
 
       # Applies manifest `check:` / `defaults:` / `target:` settings to `Checker::Config`
@@ -347,6 +772,9 @@ module Luster
         end
         unless cli_set.includes?("data_max_size")
           cfg.data_max_size = chk.try(&.data_max_size) || defs.try(&.data_max_size)
+        end
+        unless cli_set.includes?("sky_max_size")
+          cfg.sky_max_size = chk.try(&.sky_max_size) || defs.try(&.resolved_sky_max_size)
         end
         unless cli_set.includes?("pot")
           if pot = chk.try(&.pot?)
@@ -420,6 +848,8 @@ module Luster
           cfg.orm_max_size = rule.orm_max_size if !rule.orm_max_size.nil? && !cli_set.includes?("orm_max_size")
           cfg.emissive_max_size = rule.emissive_max_size if !rule.emissive_max_size.nil? && !cli_set.includes?("emissive_max_size")
           cfg.data_max_size = rule.data_max_size if !rule.data_max_size.nil? && !cli_set.includes?("data_max_size")
+          rule_sky_cap = rule.resolved_sky_max_size
+          cfg.sky_max_size = rule_sky_cap if !rule_sky_cap.nil? && !cli_set.includes?("sky_max_size")
         end
         cfg
       end
@@ -451,7 +881,9 @@ module Luster
             res_root: effective_res_root,
             overrides: overrides,
             force: force,
-            jobs: jobs
+            jobs: jobs,
+            match_path: entry.source,
+            src_dir: src_dir
           )
           discovered = Detector.discover_sets(src_dir, include_unmatched: opts.include_unmatched?)
           raise Error.new("No PBR textures found for set '#{entry.name}' in '#{src_dir}'") if discovered.empty?
@@ -472,6 +904,46 @@ module Luster
           end
           target_set = Set.new(name: entry.name, slots: merged_slots)
           {target_set, opts}
+        end
+
+        @skyboxes.each do |entry|
+          src_path = File.expand_path(entry.source, base_dir)
+          out_dir = File.expand_path(entry.output, base_dir)
+          opts = build_skybox_options(
+            entry: entry,
+            out_dir: out_dir,
+            target: effective_target,
+            res_root: effective_res_root,
+            overrides: overrides,
+            force: force,
+            jobs: jobs,
+            match_path: entry.source,
+            src_path: src_path
+          )
+
+          if File.file?(src_path)
+            if File.extname(src_path).downcase == ".exr"
+              raise FormatError.new("OpenEXR (.exr) skybox '#{src_path}' is not supported by pure-Crystal luster; convert to Radiance .hdr")
+            end
+            tasks << {Set.new(name: entry.name, slots: {Slot::Skybox => src_path}, preserve_filename: true), opts}
+          elsif Dir.exists?(src_path)
+            discovered = Detector.discover_sets(src_path, include_unmatched: true)
+            sky_items = discovered.select(&.slots.has_key?(Slot::Skybox))
+            if sky_items.empty? && discovered.size == 1 && discovered[0].slots.size == 1
+              only_path = discovered[0].slots.values.first
+              sky_items = [Set.new(name: entry.name, slots: {Slot::Skybox => only_path}, preserve_filename: true)]
+            end
+            if sky_items.empty?
+              raise Error.new("No skybox textures found for skybox '#{entry.name}' in '#{src_path}'")
+            end
+            sky_items.each do |sub|
+              item_name = sky_items.size == 1 ? entry.name : "#{entry.name}_#{sub.name}"
+              sky_path = sub[Slot::Skybox] || sub.slots.values.first
+              tasks << {Set.new(name: item_name, slots: {Slot::Skybox => sky_path}, preserve_filename: true), opts}
+            end
+          else
+            raise Error.new("Skybox source '#{src_path}' not found for '#{entry.name}'")
+          end
         end
 
         results = Runner.run_tasks(tasks, cache, force, jobs)
@@ -553,53 +1025,184 @@ module Luster
         overrides : CookOverrides,
         force : Bool,
         jobs : Int32,
+        match_path : String? = nil,
+        src_dir : String? = nil,
       ) : CookOptions
-        d = @defaults
-        fmt_str = entry.format || d.try(&.format)
+        merged = MergedOptionValues.new
+        if d = @defaults
+          merged.apply!(d)
+        end
+        if rule_list = @rules
+          rule_list.each do |rule|
+            matches = (match_path && Glob.match?(rule.match, match_path)) ||
+                      (src_dir && Glob.match?(rule.match, src_dir))
+            next unless matches
+            if rule_ex = rule.exclude
+              excluded = (match_path && rule_ex.any? { |pat| Glob.match?(pat, match_path) }) ||
+                         (src_dir && rule_ex.any? { |pat| Glob.match?(pat, src_dir) })
+              next if excluded
+            end
+            merged.apply!(rule)
+          end
+        end
+        merged.apply!(entry)
+
+        fmt_str = merged.format
         fmt = overrides.format || (fmt_str ? Format.parse(fmt_str) : Format::PNG)
 
-        filter_str = entry.filter || d.try(&.filter)
+        filter_str = merged.filter
         filter = overrides.filter || (filter_str ? Transforms::Resize::Filter.parse(filter_str) : Transforms::Resize::Filter::Lanczos)
 
-        norm_str = entry.normal_convention || d.try(&.normal_convention)
+        norm_str = merged.normal_convention
         norm = overrides.normal_convention || (norm_str ? NormalConvention.parse(norm_str) : NormalConvention::Auto)
 
-        pf_str = entry.pixel_format || d.try(&.pixel_format)
+        pf_str = merged.pixel_format
         pixel_format = overrides.pixel_format || (pf_str ? GPUPixelFormat.parse(pf_str) : nil)
 
-        sc_str = entry.supercompression || d.try(&.supercompression)
+        sc_str = merged.supercompression
         supercompression = overrides.supercompression || (sc_str ? Codec::KTX2::Supercompression.parse(sc_str) : Codec::KTX2::Supercompression::None)
 
-        km_str = entry.ktx2_mode || d.try(&.ktx2_mode)
+        km_str = merged.ktx2_mode
         ktx2_mode = overrides.ktx2_mode || (km_str ? Ktx2Mode.parse(km_str) : nil)
+
+        pc_str = merged.png_compression
+        png_compression = overrides.png_compression || (pc_str ? PngCompression.parse(pc_str) : PngCompression::Default)
+
+        hf_str = merged.height_filter
+        height_filter = overrides.height_filter || (hf_str ? Transforms::Normal::HeightFilter.parse(hf_str) : Transforms::Normal::HeightFilter::Sobel)
+
+        stm_str = merged.sky_tonemap
+        sky_tonemap = overrides.sky_tonemap || (stm_str ? Transforms::Sky::ToneMap.parse(stm_str) : Transforms::Sky::ToneMap::None)
+        sfmt_str = merged.sky_format
+        sky_format = overrides.sky_format || (sfmt_str ? Format.parse(sfmt_str) : nil)
+        sly_str = merged.sky_layout
+        sky_layout = overrides.sky_layout || (sly_str ? SkyLayout.parse(sly_str) : nil)
 
         CookOptions.new(
           output_dir: out_dir,
           target: target,
           res_root: res_root,
-          max_size: overrides.max_size || entry.max_size || d.try(&.max_size),
-          color_max_size: overrides.color_max_size || entry.color_max_size || d.try(&.color_max_size),
-          normal_max_size: overrides.normal_max_size || entry.normal_max_size || d.try(&.normal_max_size),
-          orm_max_size: overrides.orm_max_size || entry.orm_max_size || d.try(&.orm_max_size),
-          emissive_max_size: overrides.emissive_max_size || entry.emissive_max_size || d.try(&.emissive_max_size),
-          data_max_size: overrides.data_max_size || entry.data_max_size || d.try(&.data_max_size),
+          max_size: overrides.max_size || merged.max_size,
+          color_max_size: overrides.color_max_size || merged.color_max_size,
+          normal_max_size: overrides.normal_max_size || merged.normal_max_size,
+          orm_max_size: overrides.orm_max_size || merged.orm_max_size,
+          emissive_max_size: overrides.emissive_max_size || merged.emissive_max_size,
+          data_max_size: overrides.data_max_size || merged.data_max_size,
+          sky_max_size: overrides.sky_max_size || merged.sky_max_size,
+          sky_exposure: overrides.sky_exposure || merged.sky_exposure,
+          sky_tonemap: sky_tonemap,
+          sky_format: sky_format,
+          sky_layout: sky_layout,
+          sky_face_size: overrides.sky_face_size || merged.sky_face_size,
           format: fmt,
-          quality: overrides.quality || entry.quality || d.try(&.quality) || 90,
+          quality: overrides.quality || merged.quality || 90,
           filter: filter,
           normal_convention: norm,
-          bleed: coalesce_bool(overrides.bleed, entry.bleed?, d.try(&.bleed?), default: false),
-          bleed_radius: overrides.bleed_radius || entry.bleed_radius || d.try(&.bleed_radius) || 8,
-          emit_material: coalesce_bool(overrides.emit_material, entry.emit_material?, d.try(&.emit_material?), default: true),
-          strict: coalesce_bool(overrides.strict, entry.strict?, d.try(&.strict?), default: false),
+          bleed: coalesce_bool(overrides.bleed, merged.bleed, default: false),
+          bleed_radius: overrides.bleed_radius || merged.bleed_radius || 8,
+          emit_material: coalesce_bool(overrides.emit_material, merged.emit_material, default: true),
+          strict: coalesce_bool(overrides.strict, merged.strict, default: false),
           force: force,
           jobs: jobs,
-          mips: coalesce_bool(overrides.mips, entry.mips?, d.try(&.mips?), default: false),
+          mips: coalesce_bool(overrides.mips, merged.mips, default: false),
           pixel_format: pixel_format,
           supercompression: supercompression,
           ktx2_mode: ktx2_mode,
-          bit_depth: overrides.bit_depth || entry.bit_depth || d.try(&.bit_depth) || 8,
-          lossless: coalesce_optional_bool(overrides.lossless, entry.lossless?, d.try(&.lossless?)),
-          include_unmatched: coalesce_bool(overrides.include_unmatched, entry.include_unmatched?, d.try(&.include_unmatched?), @include_unmatched, default: false)
+          ktx2_rdo: coalesce_bool(overrides.ktx2_rdo, merged.ktx2_rdo, default: true),
+          bit_depth: overrides.bit_depth || merged.bit_depth || 8,
+          lossless: coalesce_optional_bool(overrides.lossless, merged.lossless),
+          png_compression: png_compression,
+          include_unmatched: coalesce_bool(overrides.include_unmatched, merged.include_unmatched, @include_unmatched, default: false),
+          height_to_normal: coalesce_bool(overrides.height_to_normal, merged.height_to_normal, default: true),
+          height_filter: height_filter,
+          height_strength: overrides.height_strength || merged.height_strength || 1.0_f32,
+          height_wrap: coalesce_bool(overrides.height_wrap, merged.height_wrap, default: false)
+        )
+      end
+
+      private def build_skybox_options(
+        entry : SkyboxEntry,
+        out_dir : String,
+        target : Target?,
+        res_root : String?,
+        overrides : CookOverrides,
+        force : Bool,
+        jobs : Int32,
+        match_path : String? = nil,
+        src_path : String? = nil,
+      ) : CookOptions
+        merged = MergedOptionValues.new
+        if d = @defaults
+          merged.apply!(d)
+        end
+        if rule_list = @rules
+          rule_list.each do |rule|
+            matches = (match_path && Glob.match?(rule.match, match_path)) ||
+                      (src_path && Glob.match?(rule.match, src_path))
+            next unless matches
+            if rule_ex = rule.exclude
+              excluded = (match_path && rule_ex.any? { |pat| Glob.match?(pat, match_path) }) ||
+                         (src_path && rule_ex.any? { |pat| Glob.match?(pat, src_path) })
+              next if excluded
+            end
+            merged.apply!(rule)
+          end
+        end
+        merged.apply!(entry)
+
+        fmt_str = merged.format
+        fmt = overrides.format || (fmt_str ? Format.parse(fmt_str) : Format::HDR)
+
+        filter_str = merged.filter
+        filter = overrides.filter || (filter_str ? Transforms::Resize::Filter.parse(filter_str) : Transforms::Resize::Filter::Lanczos)
+
+        pf_str = merged.pixel_format
+        pixel_format = overrides.pixel_format || (pf_str ? GPUPixelFormat.parse(pf_str) : nil)
+
+        sc_str = merged.supercompression
+        supercompression = overrides.supercompression || (sc_str ? Codec::KTX2::Supercompression.parse(sc_str) : Codec::KTX2::Supercompression::None)
+
+        km_str = merged.ktx2_mode
+        ktx2_mode = overrides.ktx2_mode || (km_str ? Ktx2Mode.parse(km_str) : nil)
+
+        pc_str = merged.png_compression
+        png_compression = overrides.png_compression || (pc_str ? PngCompression.parse(pc_str) : PngCompression::Default)
+
+        stm_str = entry.tonemap || merged.sky_tonemap
+        sky_tonemap = overrides.sky_tonemap || (stm_str ? Transforms::Sky::ToneMap.parse(stm_str) : Transforms::Sky::ToneMap::None)
+
+        sfmt_str = merged.sky_format || entry.format
+        sky_format = overrides.sky_format || (sfmt_str ? Format.parse(sfmt_str) : nil)
+
+        sly_str = entry.layout || merged.sky_layout
+        sky_layout = overrides.sky_layout || (sly_str ? SkyLayout.parse(sly_str) : nil)
+
+        CookOptions.new(
+          output_dir: out_dir,
+          target: target,
+          res_root: res_root,
+          max_size: overrides.max_size || merged.max_size,
+          sky_max_size: overrides.sky_max_size || merged.sky_max_size,
+          sky_exposure: overrides.sky_exposure || entry.exposure || merged.sky_exposure,
+          sky_tonemap: sky_tonemap,
+          sky_format: sky_format,
+          sky_layout: sky_layout,
+          sky_face_size: overrides.sky_face_size || entry.face_size || merged.sky_face_size,
+          format: fmt,
+          quality: overrides.quality || merged.quality || 90,
+          filter: filter,
+          emit_material: false,
+          strict: coalesce_bool(overrides.strict, merged.strict, default: false),
+          force: force,
+          jobs: jobs,
+          mips: coalesce_bool(overrides.mips, merged.mips, default: false),
+          pixel_format: pixel_format,
+          supercompression: supercompression,
+          ktx2_mode: ktx2_mode,
+          ktx2_rdo: coalesce_bool(overrides.ktx2_rdo, merged.ktx2_rdo, default: true),
+          bit_depth: overrides.bit_depth || merged.bit_depth || 8,
+          lossless: coalesce_optional_bool(overrides.lossless, merged.lossless),
+          png_compression: png_compression
         )
       end
 

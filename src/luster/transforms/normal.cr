@@ -14,6 +14,13 @@ module Luster
             raise ValidationError.new("Unsupported height filter '#{str}' (expected sobel or scharr)")
           end
         end
+
+        def label : String
+          case self
+          in Sobel  then "sobel"
+          in Scharr then "scharr"
+          end
+        end
       end
 
       # Flips the green channel (`g = 1.0 - g`) in-place and forces Linear color space.
@@ -207,7 +214,7 @@ module Luster
         ny = (g * 2.0_f32 - 1.0_f32) * xy_scale
         nz = b * 2.0_f32 - 1.0_f32
         len = Math.sqrt(nx * nx + ny * ny + nz * nz)
-        if len < 1e-6_f32
+        if !len.finite? || len < 1e-6_f32
           {0.0_f32, 0.0_f32, 1.0_f32}
         else
           inv = 1.0_f32 / len

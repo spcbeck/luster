@@ -76,6 +76,53 @@ module Luster
 
         skip_hdr_or_cube = info.format.hdr? || info.face_count == 6
 
+        if info.format.hdr?
+          if parsed.param("process/hdr_as_srgb") == "true"
+            issues << AuditIssue.new(
+              path: import_path,
+              rule: "godot4.hdr_as_srgb",
+              severity: Severity::Error,
+              message: "HDR texture has process/hdr_as_srgb=true in .import (destroys linear HDR radiance)"
+            )
+          end
+
+          if parsed.param("compress/mode") == "1"
+            issues << AuditIssue.new(
+              path: import_path,
+              rule: "godot4.hdr_lossy_compression",
+              severity: Severity::Error,
+              message: "HDR texture uses compress/mode=1 (Lossy WebP clamps HDR dynamic range to [0, 1])"
+            )
+          end
+
+          if parsed.param("compress/normal_map") == "1"
+            issues << AuditIssue.new(
+              path: import_path,
+              rule: "godot4.hdr_normal_map_enabled",
+              severity: Severity::Error,
+              message: "HDR texture has compress/normal_map=1 in .import"
+            )
+          end
+
+          if parsed.param("compress/mode") == "2" && parsed.param("compress/hdr_compression") == "0"
+            issues << AuditIssue.new(
+              path: import_path,
+              rule: "godot4.hdr_compression_disabled",
+              severity: Severity::Warning,
+              message: "HDR texture uses VRAM Compressed mode with compress/hdr_compression=0 (disabled)"
+            )
+          end
+
+          if parsed.param("process/hdr_clamp_exposure") == "true"
+            issues << AuditIssue.new(
+              path: import_path,
+              rule: "godot4.hdr_clamp_exposure",
+              severity: Severity::Warning,
+              message: "HDR texture has process/hdr_clamp_exposure=true in .import (clips bright HDR highlights)"
+            )
+          end
+        end
+
         if max_dim >= 512 && !skip_hdr_or_cube && info.bit_depth < 16
           compress_mode = parsed.param("compress/mode")
           if compress_mode == "0" || compress_mode == "3"

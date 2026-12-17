@@ -1,6 +1,7 @@
 require "crimage"
 require "./crimage_jpeg_patch"
 require "./crimage_webp_patch"
+require "./crimage_png_patch"
 
 module Luster
   module Codec
@@ -10,10 +11,11 @@ module Luster
     # transparent pixels (such as after alpha bleed) are preserved intact.
     module CrImageAdapter
       def self.decode_raw(bytes : Bytes, format : Format) : CrImage::Image
+        Codec.validate_decode_limits(bytes, format)
         io = IO::Memory.new(bytes)
         case format
         when .png?
-          CrImage::PNG.read(io)
+          CrImage::PNG::Reader.read(io, Codec.decode_limits.to_crimage_guard_config)
         when .jpeg?
           CrImage::JPEG.read(io)
         when .web_p?

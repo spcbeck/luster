@@ -13,6 +13,7 @@ module Luster
       Height
       ORM
       Data
+      Skybox
       Unknown
 
       def normal? : Bool
@@ -27,12 +28,16 @@ module Luster
         self == Data
       end
 
+      def skybox? : Bool
+        self == Skybox
+      end
+
       def srgb? : Bool
         self == Albedo || self == Emissive
       end
 
       def linear? : Bool
-        !srgb? && self != Unknown
+        !srgb? && self != Unknown && self != Skybox
       end
 
       def label : String
@@ -48,6 +53,7 @@ module Luster
         in Height     then "height"
         in ORM        then "orm"
         in Data       then "data"
+        in Skybox     then "skybox"
         in Unknown    then "unknown"
         end
       end
@@ -77,6 +83,7 @@ module Luster
         {"occlusion", Slot::AO},
         {"normaldx", Slot::NormalDX},
         {"normalgl", Slot::NormalGL},
+        {"equirect", Slot::Skybox},
         {"emissive", Slot::Emissive},
         {"emission", Slot::Emissive},
         {"metallic", Slot::Metallic},
@@ -88,6 +95,8 @@ module Luster
         {"normal", Slot::NormalGL},
         {"height", Slot::Height},
         {"albedo", Slot::Albedo},
+        {"skybox", Slot::Skybox},
+        {"envmap", Slot::Skybox},
         {"rough", Slot::Roughness},
         {"gloss", Slot::Glossiness},
         {"metal", Slot::Metallic},
@@ -97,6 +106,7 @@ module Luster
         {"disp", Slot::Height},
         {"diff", Slot::Albedo},
         {"data", Slot::Data},
+        {"hdri", Slot::Skybox},
         {"col", Slot::Albedo},
         {"nrm", Slot::NormalGL},
         {"nor", Slot::NormalGL},
@@ -127,6 +137,10 @@ module Luster
             stem = base[0...prefix_len] if stem.empty?
             return {stem, slot, false}
           end
+        end
+
+        if File.extname(filename).downcase == ".hdr"
+          return {base, Slot::Skybox, false}
         end
 
         {base, Slot::Unknown, false}
@@ -172,7 +186,11 @@ module Luster
             end
           elsif File.file?(path) && Format.from_extension?(path)
             stem, slot, bare = classify_detailed(entry)
-            if slot.unknown?
+            if slot.skybox?
+              file_stem = File.basename(entry, File.extname(entry))
+              key = rel_prefix.empty? ? file_stem : "#{rel_prefix}/#{file_stem}"
+              discovered << Set.new(name: key, slots: {Slot::Skybox => path}, preserve_filename: true)
+            elsif slot.unknown?
               unmatched << {stem, path} if include_unmatched
             elsif bare
               bare_slots[slot] ||= path

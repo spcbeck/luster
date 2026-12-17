@@ -66,6 +66,7 @@ module Luster
           max_cll : Float64? = nil
           max_fall : Float64? = nil
           color_space : ColorSpace? = nil
+          decode_limits = Formatters::DecodeLimitArgs.new
           show_help = false
           positionals = [] of String
 
@@ -93,6 +94,7 @@ module Luster
             opt_parser.on("--max-cll NITS", "PNG cLLI MaxCLL in cd/m^2 (nits)") { |v| max_cll = v.to_f64 }
             opt_parser.on("--max-fall NITS", "PNG cLLI MaxFALL in cd/m^2 (nits)") { |v| max_fall = v.to_f64 }
             opt_parser.on("--bit-depth BITS", "PNG bit depth: 8 or 16") { |v| png_bit_depth = v.to_i32 }
+            decode_limits.register(opt_parser)
             opt_parser.on("-h", "--help", "Show help") { show_help = true }
             opt_parser.unknown_args do |remaining|
               positionals.concat(remaining)
@@ -119,86 +121,88 @@ module Luster
           end
 
           in_path = positionals[0]
-          input_data, default_stem = load_sky_input(in_path, color_space)
-          explicit_to = to_mode
-          target_mode = explicit_to.nil? ? (input_data.is_a?(Luster::Cubemap) ? TargetMode::Equirect : TargetMode::Cubemap) : explicit_to
-          resolved_format = explicit_format
-          resolved_exposure = exposure
+          decode_limits.with_limits do
+            input_data, default_stem = load_sky_input(in_path, color_space)
+            explicit_to = to_mode
+            target_mode = explicit_to.nil? ? (input_data.is_a?(Luster::Cubemap) ? TargetMode::Equirect : TargetMode::Cubemap) : explicit_to
+            resolved_format = explicit_format
+            resolved_exposure = exposure
 
-          if target_mode.equirect?
-            cmap = input_data.as?(Luster::Cubemap) || raise Error.new("Input '#{in_path}' is not a cubemap; cannot convert to equirectangular")
-            out_img = Transforms::Sky.cubemap_to_equirect(cmap, width: width, height: height)
-            out_img = apply_color_adjustments(out_img, resolved_exposure, tonemap)
-            fmt = resolved_format || Format.from_extension?(out_target) || default_format_for(out_img)
-            write_single_sky_output(out_img, out_target, fmt, pixel_format, supercompression, gen_mips, quality, lossless, png_compression, stderr, ktx2_mode, !no_rdo, png_cicp, max_cll, max_fall, png_bit_depth)
-            stdout.puts "Wrote equirectangular #{out_target} (#{out_img.width}x#{out_img.height}, #{fmt.label})"
-            return 0
-          end
-
-          cmap = case input_data
-                 in Luster::Cubemap
-                   input_data
-                 in Image
-                   Transforms::Sky.equirect_to_cubemap(input_data, face_size: face_size)
-                 end
-
-          if fs = face_size
-            if cmap.face_size != fs
-              resized_faces = cmap.faces.map { |face| Transforms::Resize.call(face, width: fs, height: fs) }
-              cmap = Luster::Cubemap.new(resized_faces)
+            if target_mode.equirect?
+              cmap = input_data.as?(Luster::Cubemap) || raise Error.new("Input '#{in_path}' is not a cubemap; cannot convert to equirectangular")
+              out_img = Transforms::Sky.cubemap_to_equirect(cmap, width: width, height: height)
+              out_img = apply_color_adjustments(out_img, resolved_exposure, tonemap)
+              fmt = resolved_format || Format.from_extension?(out_target) || default_format_for(out_img)
+              write_single_sky_output(out_img, out_target, fmt, pixel_format, supercompression, gen_mips, quality, lossless, png_compression, stderr, ktx2_mode, !no_rdo, png_cicp, max_cll, max_fall, png_bit_depth)
+              stdout.puts "Wrote equirectangular #{out_target} (#{out_img.width}x#{out_img.height}, #{fmt.label})"
+              return 0
             end
-          end
 
-          adjusted_faces = cmap.faces.map { |face| apply_color_adjustments(face, resolved_exposure, tonemap) }
-          cmap = Luster::Cubemap.new(adjusted_faces)
+            cmap = case input_data
+                   in Luster::Cubemap
+                     input_data
+                   in Image
+                     Transforms::Sky.equirect_to_cubemap(input_data, face_size: face_size)
+                   end
 
-          case target_mode
-          in .cubemap?
-            out_fmt = resolved_format || Format.from_extension?(out_target)
-            if out_fmt && out_fmt.gpu_container?
-              Formatters.warn_ignored_container_flags(stderr, out_fmt, nil, supercompression, ktx2_mode: ktx2_mode)
-              levels = gen_mips ? Transforms::Mips.generate_cubemap(cmap) : [cmap.faces]
-              if out_fmt.ktx2? && (km = ktx2_mode)
-                unless km.hdr?
-                  raise ValidationError.new("Cubemap BasisU KTX2 encoding requires an HDR mode (uastc_hdr_4x4 or uastc_hdr_6x6i), got '#{km.label}'")
+            if fs = face_size
+              if cmap.face_size != fs
+                resized_faces = cmap.faces.map { |face| Transforms::Resize.call(face, width: fs, height: fs) }
+                cmap = Luster::Cubemap.new(resized_faces)
+              end
+            end
+
+            adjusted_faces = cmap.faces.map { |face| apply_color_adjustments(face, resolved_exposure, tonemap) }
+            cmap = Luster::Cubemap.new(adjusted_faces)
+
+            case target_mode
+            in .cubemap?
+              out_fmt = resolved_format || Format.from_extension?(out_target)
+              if out_fmt && out_fmt.gpu_container?
+                Formatters.warn_ignored_container_flags(stderr, out_fmt, nil, supercompression, ktx2_mode: ktx2_mode)
+                levels = gen_mips ? Transforms::Mips.generate_cubemap(cmap) : [cmap.faces]
+                if out_fmt.ktx2? && (km = ktx2_mode)
+                  unless km.hdr?
+                    raise ValidationError.new("Cubemap BasisU KTX2 encoding requires an HDR mode (uastc_hdr_4x4 or uastc_hdr_6x6i), got '#{km.label}'")
+                  end
+                  Luster.atomic_write(out_target) do |io|
+                    Codec::BasisU.encode_ktx2_hdr(levels, io, mode: km, quality: quality, gen_mips: gen_mips)
+                  end
+                else
+                  Luster.write_gpu_container(
+                    out_target,
+                    levels,
+                    format: out_fmt,
+                    pixel_format: pixel_format,
+                    supercompression: supercompression
+                  )
                 end
-                Luster.atomic_write(out_target) do |io|
-                  Codec::BasisU.encode_ktx2_hdr(levels, io, mode: km, quality: quality, gen_mips: gen_mips)
-                end
+                stdout.puts "Wrote cubemap #{out_target} (#{cmap.face_size}x#{cmap.face_size} x6, #{levels.size} mip(s), #{out_fmt.label})"
               else
-                Luster.write_gpu_container(
-                  out_target,
-                  levels,
-                  format: out_fmt,
-                  pixel_format: pixel_format,
-                  supercompression: supercompression
-                )
+                fmt = out_fmt || default_format_for(cmap[0])
+                Formatters.warn_ignored_container_flags(stderr, fmt, pixel_format, supercompression, gen_mips: gen_mips)
+                out_dir, stem = Formatters.resolve_out_dir_and_stem(out_target, default_stem)
+                Luster.mkdir_p(out_dir)
+                Luster::Cubemap::FACE_NAMES.each_with_index do |face_name, idx|
+                  face_path = File.join(out_dir, "#{stem}_#{face_name}#{fmt.extension}")
+                  face_img = cmap[idx]
+                  eff_depth, png_meta = build_png_write_options(face_img, fmt, png_cicp, max_cll, max_fall, png_bit_depth)
+                  Luster.write(face_path, face_img, format: fmt, quality: quality, bit_depth: eff_depth, lossless: lossless, png_compression: png_compression, png_color_metadata: png_meta)
+                end
+                stdout.puts "Wrote 6 cubemap faces to #{out_dir}/#{stem}_px..nz#{fmt.extension} (#{cmap.face_size}x#{cmap.face_size})"
               end
-              stdout.puts "Wrote cubemap #{out_target} (#{cmap.face_size}x#{cmap.face_size} x6, #{levels.size} mip(s), #{out_fmt.label})"
-            else
-              fmt = out_fmt || default_format_for(cmap[0])
-              Formatters.warn_ignored_container_flags(stderr, fmt, pixel_format, supercompression, gen_mips: gen_mips)
-              out_dir, stem = Formatters.resolve_out_dir_and_stem(out_target, default_stem)
-              Luster.mkdir_p(out_dir)
-              Luster::Cubemap::FACE_NAMES.each_with_index do |face_name, idx|
-                face_path = File.join(out_dir, "#{stem}_#{face_name}#{fmt.extension}")
-                face_img = cmap[idx]
-                eff_depth, png_meta = build_png_write_options(face_img, fmt, png_cicp, max_cll, max_fall, png_bit_depth)
-                Luster.write(face_path, face_img, format: fmt, quality: quality, bit_depth: eff_depth, lossless: lossless, png_compression: png_compression, png_color_metadata: png_meta)
+            in .cross?, .v_cross?, .strip?
+              layout = target_mode.to_cross_layout
+              out_img = Transforms::Sky.cubemap_to_cross(cmap, layout: layout)
+              fmt = resolved_format || Format.from_extension?(out_target) || default_format_for(out_img)
+              if gen_mips
+                stderr.puts "Warning: --mips is ignored for '#{target_mode.label}' layout"
               end
-              stdout.puts "Wrote 6 cubemap faces to #{out_dir}/#{stem}_px..nz#{fmt.extension} (#{cmap.face_size}x#{cmap.face_size})"
+              write_single_sky_output(out_img, out_target, fmt, pixel_format, supercompression, false, quality, lossless, png_compression, stderr, ktx2_mode, !no_rdo, png_cicp, max_cll, max_fall, png_bit_depth)
+              stdout.puts "Wrote #{target_mode.label} #{out_target} (#{out_img.width}x#{out_img.height}, #{fmt.label})"
+            in .equirect?
+              # Handled above
             end
-          in .cross?, .v_cross?, .strip?
-            layout = target_mode.to_cross_layout
-            out_img = Transforms::Sky.cubemap_to_cross(cmap, layout: layout)
-            fmt = resolved_format || Format.from_extension?(out_target) || default_format_for(out_img)
-            if gen_mips
-              stderr.puts "Warning: --mips is ignored for '#{target_mode.label}' layout"
-            end
-            write_single_sky_output(out_img, out_target, fmt, pixel_format, supercompression, false, quality, lossless, png_compression, stderr, ktx2_mode, !no_rdo, png_cicp, max_cll, max_fall, png_bit_depth)
-            stdout.puts "Wrote #{target_mode.label} #{out_target} (#{out_img.width}x#{out_img.height}, #{fmt.label})"
-          in .equirect?
-            # Handled above
           end
 
           0

@@ -73,6 +73,33 @@ module Luster
       def self.parse_vram_budget(str : String) : Int64
         Checker.parse_vram_budget(str)
       end
+
+      class DecodeLimitArgs
+        property max_pixels : Int64? = nil
+        property max_decoded_mb : Int32? = nil
+
+        def register(opt_parser : OptionParser) : Nil
+          opt_parser.on("--max-pixels N", "Maximum decoded image pixel count (default #{DecodeLimits::DEFAULT_MAX_PIXELS})") do |v|
+            @max_pixels = v.to_i64? || raise ValidationError.new("Invalid --max-pixels value '#{v}'")
+          end
+          opt_parser.on("--max-decoded-mb MB", "Maximum decoded image memory budget in MiB (default #{DecodeLimits::DEFAULT_MAX_DECODED_MB})") do |v|
+            @max_decoded_mb = v.to_i32? || raise ValidationError.new("Invalid --max-decoded-mb value '#{v}'")
+          end
+        end
+
+        def with_limits(fallback_max_pixels : Int64? = nil, fallback_max_decoded_mb : Int32? = nil, &)
+          eff_px = @max_pixels || fallback_max_pixels
+          eff_mb = @max_decoded_mb || fallback_max_decoded_mb
+          if eff_px || eff_mb
+            limits = DecodeLimits.from_mb(max_pixels: eff_px, max_decoded_mb: eff_mb)
+            Codec.with_decode_limits(limits) do
+              yield
+            end
+          else
+            yield
+          end
+        end
+      end
     end
   end
 end

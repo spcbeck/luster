@@ -1,5 +1,6 @@
 require "json"
 require "./binary"
+require "./decode_limits"
 require "./tga"
 require "./crimage"
 require "./png"
@@ -168,6 +169,60 @@ module Luster
   module Codec
     PNG_MAGIC = "\x89PNG\r\n\x1a\n".to_slice
 
+    @@decode_limits : DecodeLimits = DecodeLimits.new
+
+    def self.decode_limits : DecodeLimits
+      @@decode_limits
+    end
+
+    def self.decode_limits=(limits : DecodeLimits) : DecodeLimits
+      @@decode_limits = limits
+      CrImage::DecompressionGuard.default_config = limits.to_crimage_guard_config
+      limits
+    end
+
+    def self.with_decode_limits(limits : DecodeLimits, &)
+      prev = @@decode_limits
+      self.decode_limits = limits
+      begin
+        yield
+      ensure
+        self.decode_limits = prev
+      end
+    end
+
+    def self.validate_decode_limits(bytes : Bytes, fmt : Format) : Nil
+      limits = @@decode_limits
+      case fmt
+      when Format::PNG
+        return unless bytes.size >= 29 && bytes[0, 8] == PNG_MAGIC && String.new(bytes[12, 4]) == "IHDR"
+        width = Binary.checked_dimension(IO::ByteFormat::BigEndian.decode(UInt32, bytes[16, 4]), "PNG width")
+        height = Binary.checked_dimension(IO::ByteFormat::BigEndian.decode(UInt32, bytes[20, 4]), "PNG height")
+        bit_depth = Math.max(1, bytes[24].to_i32)
+        color_type = bytes[25]
+        channels = case color_type
+                   when 0_u8, 3_u8 then 1
+                   when 2_u8       then 3
+                   when 4_u8       then 2
+                   when 6_u8       then 4
+                   else                 4
+                   end
+        row_bytes = (width.to_i64 * channels.to_i64 * bit_depth.to_i64 + 7_i64) // 8_i64
+        decoded_bytes = height.to_i64 * (1_i64 + row_bytes)
+        limits.check_decoded!(width, height, decoded_bytes, "PNG")
+      when Format::JPEG, Format::WebP, Format::TGA, Format::HDR
+        info = begin
+          inspect(bytes, format: fmt)
+        rescue FormatError
+          return
+        end
+        bpp = fmt.hdr? ? 4 : Math.max(1, info.channels * ((info.bit_depth + 7) // 8))
+        limits.check_dimensions!(info.width, info.height, bpp, fmt.label.upcase)
+      when Format::KTX2, Format::DDS
+        # Handled by container decoders
+      end
+    end
+
     alias NativeRGBA8Decoder = Proc(Bytes, {Bytes, Int32, Int32}?)
     @@native_rgba8_decoder : NativeRGBA8Decoder? = nil
 
@@ -309,6 +364,7 @@ module Luster
     def self.decode(bytes : Bytes, color_space : ColorSpace? = nil, format : Format? = nil, filename : String? = nil) : Image
       fmt = format || Format.detect(bytes, filename)
       cs = color_space || ColorSpace::SRGB
+      validate_decode_limits(bytes, fmt)
       case fmt
       in Format::TGA
         TGA.decode(bytes, cs)
@@ -339,6 +395,7 @@ module Luster
       filename : String? = nil,
     ) : {Int32, Int32, Slice(Float32)}
       fmt = format || Format.detect(bytes, filename)
+      validate_decode_limits(bytes, fmt)
       if fmt.png? || fmt.jpeg?
         if decoded = try_decode_native_rgba8(bytes, fmt)
           rgba, w, h = decoded
@@ -400,6 +457,7 @@ module Luster
       fmt = format || Format.detect(bytes, filename)
       return false unless fmt.png? || fmt.jpeg?
 
+      validate_decode_limits(bytes, fmt)
       cr_img = CrImageAdapter.decode_raw(bytes, fmt)
       bounds = cr_img.bounds
       return false unless bounds.width == expected_w && bounds.height == expected_h
