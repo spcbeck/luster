@@ -13,6 +13,8 @@ module Luster
           bleed = false
           bleed_radius = 8
           strip = false
+          slices_spec : String? = nil
+          volume_depth : Int32? = nil
           pixel_format : GPUPixelFormat? = nil
           supercompression = Codec::KTX2::Supercompression::None
           ktx2_mode : Ktx2Mode? = nil
@@ -35,6 +37,8 @@ module Luster
             opt_parser.on("--bleed", "Apply alpha-edge bleed to level 0 before generating mips") { bleed = true }
             opt_parser.on("--bleed-radius PX", "Alpha-edge bleed radius (default 8)") { |v| bleed_radius = v.to_i32 }
             opt_parser.on("--strip", "Pack all mip levels side-by-side into a single horizontal strip image") { strip = true }
+            opt_parser.on("--slices COLSxROWS", "Treat input as a tiled 2D slice sheet and build a 3D KTX2 volume") { |v| slices_spec = v }
+            opt_parser.on("--depth D", "Number of Z slices to extract from --slices sheet (default cols*rows)") { |v| volume_depth = v.to_i32 }
             opt_parser.on("--pixel-format FMT", "GPU container pixel format: rgba8, rgba8_srgb, rgba16f, rgba32f") { |v| pixel_format = GPUPixelFormat.parse(v) }
             opt_parser.on("--supercompression MODE", "KTX2 supercompression: none (default), zlib, or zstd") { |v| supercompression = Codec::KTX2::Supercompression.parse(v) }
             opt_parser.on("--ktx2-mode MODE", "BasisU KTX2 encoding mode: auto, uastc, etc1s, xuastc[_WxH], uastc_hdr_4x4, or uastc_hdr_6x6i") { |v| ktx2_mode = Ktx2Mode.parse(v) }
@@ -84,6 +88,34 @@ module Luster
                  end
             img = Luster.read(in_path, color_space: cs)
             out_fmt = explicit_format || Format.from_extension?(out_target)
+
+            if slice_str = slices_spec
+              raise ValidationError.new("--slices cannot be combined with --strip") if strip
+              raise ValidationError.new("--slices cannot be combined with --ktx2-mode") if ktx2_mode
+              raise ValidationError.new("--slices cannot be combined with --normal") if normal_mode
+              raise ValidationError.new("--slices cannot be combined with --bleed") if bleed
+              unless out_fmt && out_fmt.ktx2?
+                raise ValidationError.new("--slices requires KTX2 output (.ktx2 or --format ktx2)")
+              end
+              parts = slice_str.downcase.split('x', 2)
+              if parts.size != 2
+                raise ValidationError.new("Invalid --slices value '#{slice_str}' (expected COLSxROWS, e.g. 8x8)")
+              end
+              cols = parts[0].to_i32? || raise ValidationError.new("Invalid --slices columns '#{parts[0]}'")
+              rows = parts[1].to_i32? || raise ValidationError.new("Invalid --slices rows '#{parts[1]}'")
+
+              vol = Volume.from_slice_sheet(img, cols, rows, depth: volume_depth)
+              vol_mips = Transforms::Mips.generate_3d(vol, max_levels: max_levels, filter: filter)
+              Luster.write_gpu_container(
+                out_target,
+                vol_mips,
+                format: Format::KTX2,
+                pixel_format: pixel_format,
+                supercompression: supercompression
+              )
+              stdout.puts "Wrote 3D #{out_target} (#{vol.width}x#{vol.height}x#{vol.depth}, #{vol_mips.size} mip levels, ktx2)"
+              return 0
+            end
 
             if !strip && out_fmt && out_fmt.ktx2? && (km = ktx2_mode)
               if pf = pixel_format

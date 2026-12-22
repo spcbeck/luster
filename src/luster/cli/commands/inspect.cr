@@ -54,10 +54,11 @@ module Luster
                           else
                             entry.format.label.upcase
                           end
+              dims_label = entry.depth > 1 ? "#{entry.width}x#{entry.height}x#{entry.depth}" : "#{entry.width}x#{entry.height}"
               [
                 entry.path,
                 fmt_label,
-                "#{entry.width}x#{entry.height}",
+                dims_label,
                 entry.channels.to_s,
                 entry.mip_levels.to_s,
                 entry.face_count.to_s,

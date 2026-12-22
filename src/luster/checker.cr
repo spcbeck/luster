@@ -227,13 +227,15 @@ module Luster
       slot = (raw_slot.unknown? && eff_cfg.include_unmatched?) ? PBR::Slot::Data : raw_slot
       file_issues = [] of AuditIssue
 
+      dims_label = info.depth > 1 ? "#{info.width}x#{info.height}x#{info.depth}" : "#{info.width}x#{info.height}"
+
       if max_px = eff_cfg.effective_max_size(slot)
-        if info.width > max_px || info.height > max_px
+        if info.width > max_px || info.height > max_px || info.depth > max_px
           file_issues << AuditIssue.new(
             path: path,
             rule: "budget.max_size",
             severity: Severity::Error,
-            message: "Dimensions #{info.width}x#{info.height} exceed max-size #{max_px}"
+            message: "Dimensions #{dims_label} exceed max-size #{max_px}"
           )
         end
       end
@@ -243,7 +245,7 @@ module Luster
           path: path,
           rule: "hygiene.power_of_two",
           severity: Severity::Error,
-          message: "Dimensions #{info.width}x#{info.height} are not a power of two"
+          message: "Dimensions #{dims_label} are not a power of two"
         )
       end
 

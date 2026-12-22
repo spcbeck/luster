@@ -94,6 +94,7 @@ module Luster
       struct Container
         getter width : Int32
         getter height : Int32
+        getter depth : Int32
         getter face_count : Int32
         getter level_count : Int32
         getter pixel_format : GPUPixelFormat
@@ -110,6 +111,7 @@ module Luster
           @supercompression : Supercompression,
           @mip_levels : Array(Array(Image)),
           @kvd : Hash(String, String) = {} of String => String,
+          @depth : Int32 = 1,
         )
         end
 
@@ -118,6 +120,7 @@ module Luster
             format: Format::KTX2,
             width: @width,
             height: @height,
+            depth: @depth,
             face_count: @face_count,
             level_count: @level_count,
             pixel_format: @pixel_format,
@@ -212,8 +215,12 @@ module Luster
 
       def self.decode(bytes : Bytes, color_space : ColorSpace? = nil) : Container
         info = inspect(bytes)
-        raise FormatError.new("Unsupported 3D KTX2 texture (depth=#{info.depth})") if info.depth > 1
         raise FormatError.new("Unsupported KTX2 texture array (layerCount=#{info.layer_count})") if info.layer_count > 1
+        if info.depth > 0 && info.face_count > 1
+          raise FormatError.new("Invalid 3D KTX2 cubemap (depth=#{info.depth}, faceCount=#{info.face_count})")
+        end
+        is_3d = info.depth > 0
+        eff_depth = is_3d ? info.depth : 1
 
         pixel_format = GPUPixelFormat.from_vk_format?(info.vk_format) ||
                        raise FormatError.new("Unsupported KTX2 vkFormat #{info.vk_format_name} (#{info.vk_format}); only RGBA8/RGBA16F/RGBA32F are decodable in pure Crystal")
@@ -258,8 +265,9 @@ module Luster
 
           mw = Math.max(1, info.width >> lvl)
           mh = Math.max(1, info.height >> lvl)
+          slice_count = is_3d ? Math.max(1, eff_depth >> lvl) : info.face_count
           face_size = Binary.checked_byte_size(mw, mh, bpp)
-          expected_total = Binary.checked_byte_size(mw, mh, bpp, info.face_count)
+          expected_total = Binary.checked_byte_size(mw, mh, bpp, slice_count)
 
           raw_slice = bytes[offset.to_i32, length.to_i32]
           level_bytes = if supercomp.zlib? || supercomp.zstd?
@@ -278,15 +286,16 @@ module Luster
 
           raise FormatError.new("KTX2 mip level #{lvl} payload too small (expected #{expected_total} bytes, got #{level_bytes.size})") if level_bytes.size < expected_total
 
-          Array(Image).new(info.face_count) do |face|
-            face_slice = level_bytes[face * face_size, face_size]
-            pixel_format.raw_to_image(face_slice, mw, mh, cs)
+          Array(Image).new(slice_count) do |slice_idx|
+            slice_data = level_bytes[slice_idx * face_size, face_size]
+            pixel_format.raw_to_image(slice_data, mw, mh, cs)
           end
         end
 
         Container.new(
           width: info.width,
           height: info.height,
+          depth: eff_depth,
           face_count: info.face_count,
           level_count: info.level_count,
           pixel_format: pixel_format,
@@ -320,6 +329,52 @@ module Luster
         encode([cubemap.faces], io, fmt, supercompression, zlib_level, zstd_level)
       end
 
+      # Encodes a single 3D `Volume` into a spec-compliant Khronos KTX2 container (`pixelDepth >= 1`).
+      def self.encode(
+        volume : Volume,
+        io : IO,
+        pixel_format : GPUPixelFormat? = nil,
+        supercompression : Supercompression = Supercompression::None,
+        zlib_level : Int32 = DEFAULT_ZLIB_LEVEL,
+        zstd_level : Int32 = DEFAULT_ZSTD_LEVEL,
+      ) : Nil
+        fmt = pixel_format || GPUPixelFormat.for_color_space(volume.color_space)
+        encode([volume], io, fmt, supercompression, zlib_level, zstd_level)
+      end
+
+      # Encodes a 3D mipmap chain of `Volume` levels into a spec-compliant Khronos KTX2 container (`pixelDepth >= 1`).
+      def self.encode(
+        volumes : Array(Volume),
+        io : IO,
+        pixel_format : GPUPixelFormat? = nil,
+        supercompression : Supercompression = Supercompression::None,
+        zlib_level : Int32 = DEFAULT_ZLIB_LEVEL,
+        zstd_level : Int32 = DEFAULT_ZSTD_LEVEL,
+      ) : Nil
+        validate_encode_compression(supercompression, zlib_level, zstd_level)
+        zstd_bin = supercompression.zstd? ? find_zstd_executable : nil
+
+        base_w, base_h, base_d, level_count = Binary.validate_volume_mip_chain(volumes, "KTX2")
+        fmt = pixel_format || GPUPixelFormat.for_color_space(volumes[0].color_space)
+        mip_levels = volumes.map(&.slices)
+
+        write_container(
+          io: io,
+          mip_levels: mip_levels,
+          base_w: base_w,
+          base_h: base_h,
+          pixel_depth: base_d,
+          face_count: 1,
+          level_count: level_count,
+          orientation: "rdi",
+          fmt: fmt,
+          supercompression: supercompression,
+          zlib_level: zlib_level,
+          zstd_level: zstd_level,
+          zstd_bin: zstd_bin
+        )
+      end
+
       # Encodes `[level][face]` mip levels into a spec-compliant Khronos KTX2 container.
       def self.encode(
         mip_levels : Array(Array(Image)),
@@ -329,7 +384,36 @@ module Luster
         zlib_level : Int32 = DEFAULT_ZLIB_LEVEL,
         zstd_level : Int32 = DEFAULT_ZSTD_LEVEL,
       ) : Nil
-        if supercompression.basis_lz?
+        validate_encode_compression(supercompression, zlib_level, zstd_level)
+        zstd_bin = supercompression.zstd? ? find_zstd_executable : nil
+
+        base_w, base_h, level_count, face_count = Binary.validate_mip_chain(mip_levels, "KTX2")
+        base_img = mip_levels[0][0]
+        fmt = pixel_format || GPUPixelFormat.for_color_space(base_img.color_space)
+
+        write_container(
+          io: io,
+          mip_levels: mip_levels,
+          base_w: base_w,
+          base_h: base_h,
+          pixel_depth: 0,
+          face_count: face_count,
+          level_count: level_count,
+          orientation: "rd",
+          fmt: fmt,
+          supercompression: supercompression,
+          zlib_level: zlib_level,
+          zstd_level: zstd_level,
+          zstd_bin: zstd_bin
+        )
+      end
+
+      private def self.validate_encode_compression(
+        supercompression : Supercompression,
+        zlib_level : Int32,
+        zstd_level : Int32,
+      ) : Nil
+        if supercompression.basis_lz? || supercompression.uastc_hdr6x6i?
           raise ValidationError.new("KTX2 encoding only supports 'none', 'zlib', or 'zstd' supercompression")
         end
         if supercompression.zlib? && !(0..9).includes?(zlib_level)
@@ -338,15 +422,26 @@ module Luster
         if supercompression.zstd? && !(1..19).includes?(zstd_level)
           raise ValidationError.new("KTX2 zstd_level must be between 1 and 19 (got #{zstd_level})")
         end
-        zstd_bin = supercompression.zstd? ? find_zstd_executable : nil
+      end
 
-        base_w, base_h, level_count, face_count = Binary.validate_mip_chain(mip_levels, "KTX2")
-        base_img = mip_levels[0][0]
-        fmt = pixel_format || GPUPixelFormat.for_color_space(base_img.color_space)
-
+      private def self.write_container(
+        io : IO,
+        mip_levels : Array(Array(Image)),
+        base_w : Int32,
+        base_h : Int32,
+        pixel_depth : Int32,
+        face_count : Int32,
+        level_count : Int32,
+        orientation : String,
+        fmt : GPUPixelFormat,
+        supercompression : Supercompression,
+        zlib_level : Int32,
+        zstd_level : Int32,
+        zstd_bin : String?,
+      ) : Nil
         dfd = build_dfd(fmt)
         kvd = build_kvd({
-          "KTXorientation" => "rd",
+          "KTXorientation" => orientation,
           "KTXwriter"      => "luster #{Luster::VERSION}",
         })
 
@@ -360,8 +455,8 @@ module Luster
         # Build payload bytes per level (stored smallest mip first in file body, indexed mip 0 first).
         raw_levels = Array(Bytes).new(level_count) do |lvl|
           buf = IO::Memory.new
-          mip_levels[lvl].each do |face_img|
-            buf.write(fmt.image_to_raw(face_img))
+          mip_levels[lvl].each do |img|
+            buf.write(fmt.image_to_raw(img))
           end
           buf.to_slice
         end
@@ -388,8 +483,8 @@ module Luster
         Binary.write_u32(io, fmt.type_size.to_u32)
         Binary.write_u32(io, base_w.to_u32)
         Binary.write_u32(io, base_h.to_u32)
-        Binary.write_u32(io, 0_u32) # pixelDepth
-        Binary.write_u32(io, 0_u32) # layerCount
+        Binary.write_u32(io, pixel_depth.to_u32) # pixelDepth (0 for 2D/cubemap, >= 1 for 3D)
+        Binary.write_u32(io, 0_u32)              # layerCount
         Binary.write_u32(io, face_count.to_u32)
         Binary.write_u32(io, level_count.to_u32)
         Binary.write_u32(io, supercompression.value)

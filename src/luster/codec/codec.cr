@@ -135,6 +135,7 @@ module Luster
     getter file_size : Int64
     getter mip_levels : Int32
     getter face_count : Int32
+    getter depth : Int32
     getter gpu_format : String?
     getter supercompression : String?
     @[JSON::Field(emit_null: false)]
@@ -161,8 +162,11 @@ module Luster
       @cicp : Cicp? = nil,
       @mdcv : Mdcv? = nil,
       @clli : Clli? = nil,
+      @depth : Int32 = 1,
     )
-      @power_of_two = Image.power_of_two?(@width) && Image.power_of_two?(@height)
+      @power_of_two = Image.power_of_two?(@width) &&
+                      Image.power_of_two?(@height) &&
+                      (@depth <= 1 || Image.power_of_two?(@depth))
     end
   end
 
@@ -218,7 +222,18 @@ module Luster
         end
         bpp = fmt.hdr? ? 4 : Math.max(1, info.channels * ((info.bit_depth + 7) // 8))
         limits.check_dimensions!(info.width, info.height, bpp, fmt.label.upcase)
-      when Format::KTX2, Format::DDS
+      when Format::KTX2
+        k = begin
+          KTX2.inspect(bytes)
+        rescue FormatError
+          return
+        end
+        eff_depth = k.depth > 0 ? k.depth : 1
+        eff_faces = k.depth > 0 ? 1 : k.face_count
+        bpp = GPUPixelFormat.from_vk_format?(k.vk_format).try(&.bytes_per_pixel) ||
+              Math.max(1, k.channels * ((k.bit_depth + 7) // 8))
+        limits.check_dimensions!(k.width, k.height, bpp, "KTX2", depth: eff_depth, faces: eff_faces)
+      when Format::DDS
         # Handled by container decoders
       end
     end
@@ -526,6 +541,7 @@ module Luster
 
     def self.decode_container(bytes : Bytes, color_space : ColorSpace? = nil, format : Format? = nil, filename : String? = nil) : TextureContainer
       fmt = format || Format.detect(bytes, filename)
+      validate_decode_limits(bytes, fmt)
       case fmt
       in Format::KTX2
         KTX2.decode(bytes, color_space).to_texture_container
@@ -538,6 +554,34 @@ module Luster
 
     def self.decode_container(io : IO, color_space : ColorSpace? = nil, format : Format? = nil, filename : String? = nil) : TextureContainer
       decode_container(io.getb_to_end, color_space, format, filename)
+    end
+
+    def self.encode_gpu_container(
+      volumes : Array(Volume),
+      io : IO,
+      format : Format,
+      pixel_format : GPUPixelFormat? = nil,
+      supercompression : KTX2::Supercompression = KTX2::Supercompression::None,
+    ) : Nil
+      case format
+      in Format::KTX2
+        KTX2.encode(volumes, io, pixel_format: pixel_format, supercompression: supercompression)
+      in Format::DDS
+        raise ValidationError.new("3D volume encoding is only supported for KTX2 containers (got dds)")
+      in Format::PNG, Format::JPEG, Format::WebP, Format::TGA, Format::HDR
+        raise ValidationError.new("Format '#{format.label}' is not a GPU container format (expected ktx2 or dds)")
+      end
+    end
+
+    def self.encode_gpu_container(
+      volumes : Array(Volume),
+      format : Format,
+      pixel_format : GPUPixelFormat? = nil,
+      supercompression : KTX2::Supercompression = KTX2::Supercompression::None,
+    ) : Bytes
+      io = IO::Memory.new
+      encode_gpu_container(volumes, io, format, pixel_format, supercompression)
+      io.to_slice
     end
 
     def self.encode_gpu_container(
@@ -611,6 +655,7 @@ module Luster
           format: fmt,
           width: k.width,
           height: k.height,
+          depth: Math.max(1, k.depth),
           channels: k.channels,
           bit_depth: k.bit_depth,
           has_alpha: k.has_alpha?,

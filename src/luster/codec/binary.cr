@@ -78,6 +78,27 @@ module Luster
         {base_w, base_h, level_count, face_count}
       end
 
+      def self.validate_volume_mip_chain(volumes : Array(Volume), container_name : String) : {Int32, Int32, Int32, Int32}
+        raise ValidationError.new("#{container_name} requires at least 1 volume mip level") if volumes.empty?
+        level_count = volumes.size
+        base = volumes[0]
+        base_w = base.width
+        base_h = base.height
+        base_d = base.depth
+
+        level_count.times do |lvl|
+          vol = volumes[lvl]
+          ew = Math.max(1, base_w >> lvl)
+          eh = Math.max(1, base_h >> lvl)
+          ed = Math.max(1, base_d >> lvl)
+          if vol.width != ew || vol.height != eh || vol.depth != ed
+            raise ValidationError.new("#{container_name} 3D mip #{lvl} dimensions #{vol.width}x#{vol.height}x#{vol.depth} do not match expected #{ew}x#{eh}x#{ed}")
+          end
+        end
+
+        {base_w, base_h, base_d, level_count}
+      end
+
       def self.float_to_u8(val : Float32) : UInt8
         return 0_u8 unless val > 0.0_f32
         return 255_u8 if val >= 1.0_f32

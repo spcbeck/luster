@@ -13,6 +13,119 @@ module Luster
         count
       end
 
+      # Returns the full 3D mipmap chain length down to `1x1x1` for `width x height x depth`.
+      def self.level_count_3d(width : Int32, height : Int32, depth : Int32) : Int32
+        max_dim = Math.max(width, Math.max(height, depth))
+        count = 1
+        while max_dim > 1
+          max_dim = Math.max(1, max_dim // 2)
+          count += 1
+        end
+        count
+      end
+
+      # Generates a linear-space 3D mipmap chain starting with level 0.
+      def self.generate_3d(
+        volume : Volume,
+        max_levels : Int32? = nil,
+        filter : Resize::Filter = Resize::Filter::Box,
+      ) : Array(Volume)
+        if ml = max_levels
+          raise ValidationError.new("max_levels must be positive (got #{ml})") if ml <= 0
+        end
+
+        level0 = Volume.new(volume.slices.map(&.clone))
+        total_possible = level_count_3d(level0.width, level0.height, level0.depth)
+        target_levels = max_levels ? Math.min(max_levels, total_possible) : total_possible
+
+        levels = [level0]
+        prev = level0
+        while levels.size < target_levels
+          next_w = Math.max(1, prev.width // 2)
+          next_h = Math.max(1, prev.height // 2)
+          next_d = Math.max(1, prev.depth // 2)
+
+          # First 2D-downsample every slice at the previous depth.
+          resized_slices = Array(Image?).new(prev.depth, nil)
+          Parallel.each_index(prev.depth, cap_inner: true) do |z|
+            resized_slices[z] = if prev.width == next_w && prev.height == next_h
+                                  prev[z].clone
+                                else
+                                  Resize.call(prev[z], width: next_w, height: next_h, filter: filter)
+                                end
+          end
+          src_slices = resized_slices.compact
+
+          # Then combine along Z using exact overlap box weights.
+          out_slices = if prev.depth == next_d
+                         src_slices
+                       else
+                         downsample_z(src_slices, next_w, next_h, next_d, prev.color_space)
+                       end
+
+          next_vol = Volume.new(out_slices)
+          levels << next_vol
+          prev = next_vol
+        end
+
+        levels
+      end
+
+      private def self.downsample_z(
+        src_slices : Array(Image),
+        width : Int32,
+        height : Int32,
+        next_d : Int32,
+        cs : ColorSpace,
+      ) : Array(Image)
+        src_d = src_slices.size
+        elem_count = width * height * 4
+        scale = src_d.to_f64 / next_d.to_f64
+
+        Array(Image).new(next_d) do |dz|
+          out_img = Image.new(width, height, cs)
+          dst = out_img.pixels.to_unsafe
+
+          z_start = dz.to_f64 * scale
+          z_end = (dz + 1).to_f64 * scale
+          first_sz = z_start.floor.to_i32.clamp(0, src_d - 1)
+          last_sz = (z_end.ceil.to_i32 - 1).clamp(first_sz, src_d - 1)
+
+          if src_d == next_d * 2
+            s0 = src_slices[dz * 2].pixels.to_unsafe
+            s1 = src_slices[dz * 2 + 1].pixels.to_unsafe
+            i = 0
+            while i < elem_count
+              dst[i] = (s0[i] + s1[i]) * 0.5_f32
+              i += 1
+            end
+          else
+            # Accumulate weighted slices in Float32 and normalize by total overlap weight.
+            weights = Array({Int32, Float32}).new(last_sz - first_sz + 1)
+            weight_sum = 0.0
+            (first_sz..last_sz).each do |sz|
+              overlap = Math.min(z_end, (sz + 1).to_f64) - Math.max(z_start, sz.to_f64)
+              next if overlap <= 0.0
+              weights << {sz, overlap.to_f32}
+              weight_sum += overlap
+            end
+            inv_w = weight_sum > 0.0 ? (1.0 / weight_sum).to_f32 : 1.0_f32
+
+            i = 0
+            while i < elem_count
+              acc = 0.0_f32
+              weights.each do |sz, w|
+                acc += src_slices[sz].pixels.unsafe_fetch(i) * w
+              end
+              dst[i] = acc * inv_w
+              i += 1
+            end
+          end
+
+          out_img
+        end
+      end
+
       # Generates a linear-space mipmap chain starting with level 0.
       def self.generate(
         image : Image,

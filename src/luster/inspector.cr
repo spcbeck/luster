@@ -69,7 +69,8 @@ module Luster
         mip_levels: eff_mips,
         bit_depth: eff_depth,
         block_w: block_w,
-        block_h: block_h
+        block_h: block_h,
+        depth: info.depth
       )
     end
 
@@ -91,10 +92,12 @@ module Luster
       bit_depth : Int32 = 8,
       block_w : Int32 = 4,
       block_h : Int32 = 4,
+      depth : Int32 = 1,
     ) : VramEstimate
       faces = Math.max(1, face_count).to_i64
+      eff_depth = Math.max(1, depth)
       uncompressed_bpp = bit_depth >= 32 ? 16_i64 : (bit_depth >= 16 ? 8_i64 : 4_i64)
-      base_rgba8 = width.to_i64 * height.to_i64 * uncompressed_bpp * faces
+      base_rgba8 = width.to_i64 * height.to_i64 * eff_depth.to_i64 * uncompressed_bpp * faces
       mip_rgba8 = 0_i64
       bc7 = 0_i64
       etc2 = 0_i64
@@ -102,6 +105,7 @@ module Luster
 
       mw = width
       mh = height
+      md = eff_depth
       etc2_block_bytes = has_alpha ? 16_i64 : 8_i64
       bw = Math.max(1, block_w)
       bh = Math.max(1, block_h)
@@ -109,20 +113,22 @@ module Luster
       level_idx = 0
 
       loop do
-        mip_rgba8 += mw.to_i64 * mh.to_i64 * uncompressed_bpp * faces
+        md_i64 = md.to_i64
+        mip_rgba8 += mw.to_i64 * mh.to_i64 * md_i64 * uncompressed_bpp * faces
         blocks_x = ((mw + 3) // 4).to_i64
         blocks_y = ((mh + 3) // 4).to_i64
-        blocks = blocks_x * blocks_y * faces
-        astc_blocks = ((mw + bw - 1) // bw).to_i64 * ((mh + bh - 1) // bh).to_i64 * faces
+        blocks = blocks_x * blocks_y * md_i64 * faces
+        astc_blocks = ((mw + bw - 1) // bw).to_i64 * ((mh + bh - 1) // bh).to_i64 * md_i64 * faces
         bc7 += blocks * 16_i64
         etc2 += blocks * etc2_block_bytes
         astc += astc_blocks * 16_i64
 
         level_idx += 1
         break if max_mips && level_idx >= max_mips
-        break if mw == 1 && mh == 1
+        break if mw == 1 && mh == 1 && md == 1
         mw = Math.max(1, mw // 2)
         mh = Math.max(1, mh // 2)
+        md = Math.max(1, md // 2)
       end
 
       new(
@@ -166,6 +172,7 @@ module Luster
       getter format : Format
       getter width : Int32
       getter height : Int32
+      getter depth : Int32
       getter channels : Int32
       getter bit_depth : Int32
       getter? has_alpha : Bool
@@ -190,6 +197,7 @@ module Luster
         @format = info.format
         @width = info.width
         @height = info.height
+        @depth = info.depth
         @channels = info.channels
         @bit_depth = info.bit_depth
         @has_alpha = info.has_alpha?

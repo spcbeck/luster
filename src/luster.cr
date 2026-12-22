@@ -9,6 +9,7 @@ require "./luster/glob"
 require "./luster/audit_issue"
 require "./luster/image"
 require "./luster/cubemap"
+require "./luster/volume"
 require "./luster/codec/codec"
 require "./luster/texture_container"
 require "./luster/transforms/bleed"
@@ -219,6 +220,48 @@ module Luster
     Codec.encode_gpu_container([cubemap.faces], format, pixel_format, supercompression)
   end
 
+  # Encodes a 3D `Volume` into an `IO` stream as KTX2.
+  def self.encode_gpu_container(
+    volume : Volume,
+    io : IO,
+    format : Format = Format::KTX2,
+    pixel_format : GPUPixelFormat? = nil,
+    supercompression : Codec::KTX2::Supercompression = Codec::KTX2::Supercompression::None,
+  ) : Nil
+    Codec.encode_gpu_container([volume], io, format, pixel_format, supercompression)
+  end
+
+  # Encodes a 3D mipmap chain of `Volume` levels into an `IO` stream as KTX2.
+  def self.encode_gpu_container(
+    volumes : Array(Volume),
+    io : IO,
+    format : Format = Format::KTX2,
+    pixel_format : GPUPixelFormat? = nil,
+    supercompression : Codec::KTX2::Supercompression = Codec::KTX2::Supercompression::None,
+  ) : Nil
+    Codec.encode_gpu_container(volumes, io, format, pixel_format, supercompression)
+  end
+
+  # Encodes a 3D `Volume` into raw `Bytes` as KTX2.
+  def self.encode_gpu_container(
+    volume : Volume,
+    format : Format = Format::KTX2,
+    pixel_format : GPUPixelFormat? = nil,
+    supercompression : Codec::KTX2::Supercompression = Codec::KTX2::Supercompression::None,
+  ) : Bytes
+    Codec.encode_gpu_container([volume], format, pixel_format, supercompression)
+  end
+
+  # Encodes a 3D mipmap chain of `Volume` levels into raw `Bytes` as KTX2.
+  def self.encode_gpu_container(
+    volumes : Array(Volume),
+    format : Format = Format::KTX2,
+    pixel_format : GPUPixelFormat? = nil,
+    supercompression : Codec::KTX2::Supercompression = Codec::KTX2::Supercompression::None,
+  ) : Bytes
+    Codec.encode_gpu_container(volumes, format, pixel_format, supercompression)
+  end
+
   # Encodes and writes a `[level][face]` mip/cubemap container to disk as KTX2 or DDS.
   def self.write_gpu_container(
     path : String,
@@ -265,6 +308,42 @@ module Luster
     atomic : Bool = false,
   ) : Nil
     write_gpu_container(path, [cubemap.faces], format, pixel_format, supercompression, atomic: atomic)
+  end
+
+  # Encodes and writes a 3D mipmap chain of `Volume` levels to disk as KTX2.
+  def self.write_gpu_container(
+    path : String,
+    volumes : Array(Volume),
+    format : Format = Format::KTX2,
+    pixel_format : GPUPixelFormat? = nil,
+    supercompression : Codec::KTX2::Supercompression = Codec::KTX2::Supercompression::None,
+    atomic : Bool = false,
+  ) : Nil
+    raise ValidationError.new("3D volume encoding is only supported for KTX2 containers (got #{format.label})") unless format.ktx2?
+    if atomic
+      atomic_write(path) do |file|
+        Codec.encode_gpu_container(volumes, file, format: format, pixel_format: pixel_format, supercompression: supercompression)
+      end
+    else
+      Luster.mkdir_p(File.dirname(path))
+      File.open(path, "wb") do |file|
+        Codec.encode_gpu_container(volumes, file, format: format, pixel_format: pixel_format, supercompression: supercompression)
+      end
+    end
+  rescue ex : File::Error
+    raise Error.new("Cannot write '#{path}': #{ex.message}")
+  end
+
+  # Encodes and writes a single 3D `Volume` to disk as KTX2.
+  def self.write_gpu_container(
+    path : String,
+    volume : Volume,
+    format : Format = Format::KTX2,
+    pixel_format : GPUPixelFormat? = nil,
+    supercompression : Codec::KTX2::Supercompression = Codec::KTX2::Supercompression::None,
+    atomic : Bool = false,
+  ) : Nil
+    write_gpu_container(path, [volume], format, pixel_format, supercompression, atomic: atomic)
   end
 
   # Encodes and writes a BasisU-compressed KTX2 texture (`UASTC` or `ETC1S`) to disk.
