@@ -33,7 +33,7 @@ require "./luster/pbr/runner"
 
 # Pure-Crystal PBR & game texture pipeline library and CLI.
 module Luster
-  VERSION = "0.13.0"
+  VERSION = "0.14.0"
 
   # Returns the active decode dimension/memory safety limits.
   def self.decode_limits : DecodeLimits
