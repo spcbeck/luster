@@ -2,6 +2,8 @@ require "./cli/formatters"
 require "./cli/commands/inspect"
 require "./cli/commands/check"
 require "./cli/commands/pack"
+require "./cli/commands/unpack"
+require "./cli/commands/transform"
 require "./cli/commands/normal"
 require "./cli/commands/resize"
 require "./cli/commands/bleed"
@@ -21,6 +23,8 @@ module Luster
         inspect   Inspect image metadata and estimated GPU VRAM usage
         check     Lint textures against budgets, Godot 4 .import hygiene, and PBR channel/normal quality
         pack      Channel-pack or swizzle maps (including --orm for Godot 4 / glTF 2.0)
+        unpack    Split packed ORM or multi-channel textures back into separate grayscale maps
+        transform Deterministic 2D crop, flip, orthogonal rotate, and pad (with --normal vector fixup)
         normal    Flip Y, renormalize, convert height->normal, or RNM detail blend
         resize    Linear-space resizing (single-file or parallel batch/--in-place with per-slot caps)
         bleed     Dilate RGB into transparent pixels to prevent dark fringe halos
@@ -61,6 +65,10 @@ module Luster
           Commands::Check.run(rest, stdout, stderr)
         when "pack"
           Commands::Pack.run(rest, stdout, stderr)
+        when "unpack"
+          Commands::Unpack.run(rest, stdout, stderr)
+        when "transform"
+          Commands::Transform.run(rest, stdout, stderr)
         when "normal"
           Commands::Normal.run(rest, stdout, stderr)
         when "resize"
