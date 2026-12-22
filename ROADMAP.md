@@ -1,60 +1,42 @@
-# Luster Optional Backlog (Post-v0.9.0)
+# Luster Optional Backlog (Post-v0.12.0)
 
-`luster` v0.9.0 covers the core Godot 4, glTF 2.0, `facet`, and `geode` texture pipeline: linear `Float32` processing, multi-core `-Dexecution_context` scaling, streaming single-channel ORM packing, streaming PNG presets (`default`/`fast`/`best`/`none`), normal map ops, mipmaps, equirectangular/cubemap conversions, 16-bit PNG, TGA/HDR/KTX2/DDS codecs, optional BasisU KTX2 delegation (`--ktx2-mode`, `--no-rdo`), semantic PBR linting, incremental `cook` caching, and `Bytes`/`IO` container APIs.
+`luster` covers the core Godot 4, glTF 2.0, `facet`, `geode`, and `prism` texture pipeline: linear `Float32` processing, multi-core scaling and SIMD kernels, streaming single-channel ORM packing, streaming PNG presets (`default`/`fast`/`best`/`none`), PNG Third Edition `cICP`/`mDCV`/`cLLI` metadata, normal map ops, `unpack` and deterministic `transform` (`crop`/`flip`/`rotate`/`pad` with `--normal` vector fixup), linear and Toksvig roughness mipmaps, seam-aware cubemap mips, equirectangular/cubemap conversions, HDR skybox cooking, 16-bit PNG, TGA/HDR/KTX2/DDS codecs (including native 3D KTX2 `pixel_depth > 0` via `Luster::Volume`), optional BasisU 2.0+ KTX2 delegation (`--ktx2-mode`, `XUASTC`, `UASTC HDR`, `--no-rdo`), decode safety limits, semantic PBR linting, incremental `cook` caching, and `Bytes`/`IO` container APIs.
 
-The items below are **only worth adding if an actual workflow requires them**, ranked from highest to lowest overall impact.
+The items below were implemented after `v0.12.0` on the feature branch (pending version bump after integration testing with `prism` and `geode`):
 
-## Summary Ranked by Impact
+- **Native 3D KTX2 (`pixel_depth > 0`):** `Luster::Volume` with slice-sheet helpers, 3D KTX2 encode/decode and 3D mipmaps, `ImageInfo`/`VramEstimate`/`Checker`/`DecodeLimits` depth support, and `luster mips --slices`.
+- **2D utility ops (`unpack` and `transform`):** `Luster::Transforms::Unpack` + `luster unpack` (`--orm` and explicit `--r/--g/--b/--a` with inversions) and `Luster::Transforms::Geometry` + `luster transform` (`crop`, `flip`, `rotate`, `pad`/`pad-pot` with GL/DX `--normal` vector fixup).
+- **Seam-aware cubemap mips & Toksvig roughness:** cross-face padded cubemap mip generation enabled by default (`--no-seam-aware` opt-out) and Toksvig specular-AA roughness variance baking via `Transforms::Mips.generate_toksvig`, `luster mips --toksvig-normal`, and `cook --toksvig`.
+
+The remaining items below are **kept deferred unless an actual workflow requires them**:
+
+## Deferred Items Ranked by Impact
 
 | Rank | Capability | Impact | Effort | Primary Trigger |
 | --- | --- | --- | --- | --- |
-| 1 | Native Pure-Crystal GPU Block Encoders (`BCn` / `ASTC` & DDS BCn) | High (workflow-dependent) | High | Shipping pre-compressed `.dds`/`.ktx2` without external `basisu`/`toktx` binaries |
-| 2 | OpenEXR (`.exr`) Codec | High (for HDR / DCC workflows) | Medium | Precision float16/float32 HDRIs, displacement/heightmaps, or alpha/negative float data |
-| 3 | 2D Utility Ops (`unpack`, `crop`/`pad`/`flip`/`rotate`, Atlas Packing) | Medium–High | Low–Medium | Splitting packed ORM textures back out, decal/trim cleanup, or sprite/sheet atlasing |
-| 4 | Advanced PBR Mip & IBL Baking | Medium | Medium | Shipping pre-mipmapped specular maps or custom offline IBL cubemaps |
-| 5 | Additional Godot 4 `.tres` Material Emitters | Low–Medium | Low | Generating `StandardMaterial3D` or custom `ShaderMaterial` templates beyond `ORMMaterial3D` |
+| 1 | OpenEXR (`.exr`) Codec (scanline subset) | High (for HDR / DCC workflows) | Medium | Precision float16/float32 HDRIs with alpha, signed/negative floats, or displacement maps from Blender/Substance |
+| 2 | Additional Godot 4 `.tres` Material Emitters | Low–Medium | Low | Generating `StandardMaterial3D` (separate AO/roughness/metallic) or custom `ShaderMaterial` templates beyond `ORMMaterial3D` |
+| 3 | Native Pure-Crystal GPU Block Encoders (`BCn` / `ASTC`) | Workflow-dependent | High | Shipping pre-compressed `.dds` without external `basisu`/`toktx`/`facet` binaries |
+
+## Notes on Skipped / Sibling-Owned Items
+
+- **Offline IBL prefiltering:** Already implemented in sibling tool `prism` (`Prism::IBL::Baker`: L2 SH irradiance, GGX split-sum radiance mips, BRDF LUT).
+- **2D sprite/sheet atlas packing:** Already implemented in sibling tool `strata`.
+- **BasisU 2.0+ KTX2 (`XUASTC` / `UASTC HDR`):** Already supported via optional external CLIs and `geode`'s in-process `Facet::BasisU` hooks, while Godot 4 compiles BC7/ETC2/ASTC from PNG/HDR/slice-sheet inputs.
 
 ---
 
-## 1. Native Pure-Crystal GPU Block Encoders (`BCn` / `ASTC` & DDS BCn)
+## 1. OpenEXR (`.exr`) Codec
 
-- **Impact:** High (if delivering pre-compressed assets without external CLI tools) | **Effort:** High
-- **Current state:** `luster` inspects compressed KTX2/DDS container headers and VRAM footprints, natively reads/writes uncompressed pixel formats (`RGBA8`, `RGBA16F`, `RGBA32F`, optional level-4 parallel ZLIB or optional `zstd` CLI Zstandard), and already supports BasisU UASTC/ETC1S `.ktx2` output (`--ktx2-mode auto|uastc|etc1s`, `--no-rdo`) by delegating to whichever of `toktx`, `basisu`, `ktx`, or `facet` is on `PATH`.
-- **When it's worth building:**
-  - Pipelines need zero-external-tool native `BC1`–`BC7` / `BC6H` `.dds` or `.ktx2` emission inside a single binary without installing `basisu`/`toktx`.
-- **When it's not needed:**
-  - Targeting Godot 4's importer (which compiles BC7/ETC2/ASTC from PNG, HDR, or uncompressed KTX2) or workflows where delegating KTX2 UASTC/ETC1S to `basisu`/`toktx` is acceptable.
-- **Design tradeoff:** Pure-Crystal encoders are feasible for simpler block formats (`BC1`, `BC4`, `BC5`, `BC6H`), whereas native `BC7`/`ASTC` require substantial compute and lookup infrastructure compared to external `basisu`/`toktx`.
+- **When it's worth building:** Blender, Substance, or `geode` pipelines pass multi-channel HDRIs with alpha, signed/negative float data (e.g., displacement or vector maps), or high-precision 16-bit/32-bit float maps that `.hdr` and PNG Third Edition cannot represent accurately.
+- **Pragmatic scope:** Pure-Crystal scanline reader/writer covering `HALF` / `FLOAT` pixel types and `NONE`, `RLE`, and `ZIP`/`ZIPS` compression via Crystal stdlib `Compress::Zlib`, skipping tiled/deep/multi-part/`PIZ`/`B44`/`DWAA`.
 
-## 2. OpenEXR (`.exr`) Codec
+## 2. Additional Godot 4 `.tres` Material Emitters
 
-- **Impact:** High (for HDR & precision DCC interchange) | **Effort:** Medium
-- **Current state:** HDR workflows rely on Radiance `.hdr` (RGBE) or uncompressed float16/float32 KTX2/DDS.
-- **When it's worth building:**
-  - Blender, Substance, or `geode` pipelines pass multi-channel HDRIs with alpha, signed/negative float data (e.g., displacement or vector maps), or high-precision 16-bit/32-bit float maps that `.hdr` cannot represent accurately.
-- **Pragmatic scope:** A pure-Crystal scanline reader/writer covering the common subset (`HALF` / `FLOAT` pixel types, `NONE`, `RLE`, and `ZIP`/`ZIPS` compression via Crystal stdlib `Compress::Zlib`) handles most game/DCC assets without tackling tiled/deep/PIZ/B44 complexity up front.
-
-## 3. 2D Utility Operations (`unpack`, Geometry Ops, Texture Atlas Packing)
-
-- **Impact:** Medium–High | **Effort:** Low–Medium
-- **Current state:** Channel packing (`pack`), resize, alpha bleed, normal map ops, and mip/cubemap transforms exist; splitting, cropping/rotating, and atlas packing do not.
-- **Candidates (can be added independently; note that 2D sprite/sheet atlas packing is already covered by the sibling `strata` tool):**
-  - **`unpack`:** Split packed `ORM` or custom multi-channel textures back into grayscale/color maps (useful when editing or re-cooking packed `.glb` textures via `facet`).
-  - **`crop` / `pad` / `flip` / `rotate`:** Deterministic pixel/tile trimming, POT padding, orientation fixes, and decal cleanup for PBR materials.
-- **Architecture fit:** Cleanly implementable as standalone `Luster::Transforms::*` modules plus matching CLI subcommands with minimal cross-cutting impact.
-
-## 4. Advanced PBR Mip & IBL Baking
-
-- **Impact:** Medium | **Effort:** Medium
-- **Current state:** `luster` generates linear-space 2D mips (`--normal` renormalization included) and equirectangular/cubemap conversions, without variance-coupled roughness or offline convolution.
-- **Candidates:**
-  - **Toksvig roughness / specular AA:** Bake normal-map variance across mip levels into the roughness channel to reduce distant specular aliasing.
-  - **Edge-seam-aware cubemap mips:** Sample across adjacent cubemap faces when downsampling mip chains to avoid corner/edge seams at lower mips.
-  - **Offline IBL prefiltering:** Bake diffuse irradiance cubemaps and split-sum GGX specular prefiltered mip chains into float16 `.ktx2`/`.dds` (primarily for custom renderers; Godot 4 already prefilters equirectangular HDRIs automatically).
-
-## 5. Additional Godot 4 `.tres` Material Emitters
-
-- **Impact:** Low–Medium | **Effort:** Low
 - **Current state:** `Luster::Godot::MaterialEmitter` (`src/luster/godot/material_emitter.cr`) emits `ORMMaterial3D` `.tres` files during `cook`.
-- **When it's worth building:**
-  - A project prefers `StandardMaterial3D` (separate AO, roughness, and metallic bindings) or wants `cook` / `luster.yml` (`CookOptions`, `Manifest`) to scaffold custom `ShaderMaterial` `.tres` presets pointing to a project `.gdshader`.
+- **When it's worth building:** A project prefers `StandardMaterial3D` (separate AO, roughness, and metallic bindings) or wants `cook` / `luster.yml` to scaffold custom `ShaderMaterial` `.tres` presets pointing to a project `.gdshader`.
+
+## 3. Native Pure-Crystal GPU Block Encoders (`BCn` / `ASTC`)
+
+- **Current state:** `luster` inspects compressed KTX2/DDS container headers and VRAM footprints, natively reads/writes uncompressed `RGBA8`/`RGBA16F`/`RGBA32F` (2D, cubemap, and 3D KTX2 with parallel ZLIB or optional `zstd` CLI), and supports BasisU `UASTC`/`ETC1S`/`XUASTC`/`UASTC HDR` `.ktx2` via `toktx`/`basisu`/`ktx`/`facet`.
+- **When it's worth building:** A non-Godot target requires zero-external-tool native `BC1`/`BC4`/`BC5` (or `BC6H`) `.dds` emission inside a single binary. Native `BC7`/`ASTC` remain strongly deferred in favor of BasisU / `facet`.

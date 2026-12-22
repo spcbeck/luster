@@ -51,7 +51,7 @@ describe Luster::Volume do
     end
     vol = Luster::Volume.new(slices)
     mips = Luster::Transforms::Mips.generate_3d(vol, filter: Luster::Transforms::Resize::Filter::Box)
-    mips.map { |m| {m.width, m.height, m.depth} }.should eq([
+    mips.map { |lvl| {lvl.width, lvl.height, lvl.depth} }.should eq([
       {8, 8, 8}, {4, 4, 4}, {2, 2, 2}, {1, 1, 1},
     ])
 
@@ -60,8 +60,8 @@ describe Luster::Volume do
       {Luster::GPUPixelFormat::RGBA8Unorm, Luster::Codec::KTX2::Supercompression::Zlib, 0.01_f32},
       {Luster::GPUPixelFormat::RGBA16F, Luster::Codec::KTX2::Supercompression::None, 0.002_f32},
       {Luster::GPUPixelFormat::RGBA32F, Luster::Codec::KTX2::Supercompression::Zlib, 1e-5_f32},
-    }.each do |pf, sc, tol|
-      bytes = Luster.encode_gpu_container(mips, format: Luster::Format::KTX2, pixel_format: pf, supercompression: sc)
+    }.each do |pix_fmt, supercomp, tol|
+      bytes = Luster.encode_gpu_container(mips, format: Luster::Format::KTX2, pixel_format: pix_fmt, supercompression: supercomp)
       info = Luster.inspect(bytes, format: Luster::Format::KTX2)
       info.width.should eq(8)
       info.height.should eq(8)
@@ -112,7 +112,7 @@ describe Luster::Volume do
     end
     vol = Luster::Volume.new(slices)
     mips = Luster::Transforms::Mips.generate_3d(vol, filter: Luster::Transforms::Resize::Filter::Box)
-    mips.map { |m| {m.width, m.height, m.depth} }.should eq([
+    mips.map { |lvl| {lvl.width, lvl.height, lvl.depth} }.should eq([
       {6, 4, 5}, {3, 2, 2}, {1, 1, 1},
     ])
 

@@ -247,9 +247,9 @@ module Luster
         row_len = sw * 4
         src_slice = image.pixels
         dst_slice = out_img.pixels
-        sh.times do |sy|
-          dst_off = ((oy + sy) * width + ox) * 4
-          src_slice[sy * row_len, row_len].copy_to(dst_slice[dst_off, row_len])
+        sh.times do |src_y|
+          dst_off = ((oy + src_y) * width + ox) * 4
+          src_slice[src_y * row_len, row_len].copy_to(dst_slice[dst_off, row_len])
         end
 
         out_img

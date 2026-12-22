@@ -82,18 +82,18 @@ module Luster
         elem_count = width * height * 4
         scale = src_d.to_f64 / next_d.to_f64
 
-        Array(Image).new(next_d) do |dz|
+        Array(Image).new(next_d) do |dst_z|
           out_img = Image.new(width, height, cs)
           dst = out_img.pixels.to_unsafe
 
-          z_start = dz.to_f64 * scale
-          z_end = (dz + 1).to_f64 * scale
+          z_start = dst_z.to_f64 * scale
+          z_end = (dst_z + 1).to_f64 * scale
           first_sz = z_start.floor.to_i32.clamp(0, src_d - 1)
           last_sz = (z_end.ceil.to_i32 - 1).clamp(first_sz, src_d - 1)
 
           if src_d == next_d * 2
-            s0 = src_slices[dz * 2].pixels.to_unsafe
-            s1 = src_slices[dz * 2 + 1].pixels.to_unsafe
+            s0 = src_slices[dst_z * 2].pixels.to_unsafe
+            s1 = src_slices[dst_z * 2 + 1].pixels.to_unsafe
             i = 0
             while i < elem_count
               dst[i] = (s0[i] + s1[i]) * 0.5_f32
@@ -103,10 +103,10 @@ module Luster
             # Accumulate weighted slices in Float32 and normalize by total overlap weight.
             weights = Array({Int32, Float32}).new(last_sz - first_sz + 1)
             weight_sum = 0.0
-            (first_sz..last_sz).each do |sz|
-              overlap = Math.min(z_end, (sz + 1).to_f64) - Math.max(z_start, sz.to_f64)
+            (first_sz..last_sz).each do |src_z|
+              overlap = Math.min(z_end, (src_z + 1).to_f64) - Math.max(z_start, src_z.to_f64)
               next if overlap <= 0.0
-              weights << {sz, overlap.to_f32}
+              weights << {src_z, overlap.to_f32}
               weight_sum += overlap
             end
             inv_w = weight_sum > 0.0 ? (1.0 / weight_sum).to_f32 : 1.0_f32
@@ -114,8 +114,8 @@ module Luster
             i = 0
             while i < elem_count
               acc = 0.0_f32
-              weights.each do |sz, w|
-                acc += src_slices[sz].pixels.unsafe_fetch(i) * w
+              weights.each do |src_z, weight|
+                acc += src_slices[src_z].pixels.unsafe_fetch(i) * weight
               end
               dst[i] = acc * inv_w
               i += 1
@@ -310,16 +310,16 @@ module Luster
         dst_ptr = dst_pix.to_unsafe
 
         # Populate border strips and corners via OpenGL cubemap face direction mapping.
-        pw.times do |py|
-          in_y = py >= pad && py < pad + s
-          v_ext = ((py - pad).to_f64 + 0.5) * inv_s * 2.0 - 1.0
-          pw.times do |px|
-            next if in_y && px >= pad && px < pad + s
-            u_ext = ((px - pad).to_f64 + 0.5) * inv_s * 2.0 - 1.0
+        pw.times do |pad_y|
+          in_y = pad_y >= pad && pad_y < pad + s
+          v_ext = ((pad_y - pad).to_f64 + 0.5) * inv_s * 2.0 - 1.0
+          pw.times do |pad_x|
+            next if in_y && pad_x >= pad && pad_x < pad + s
+            u_ext = ((pad_x - pad).to_f64 + 0.5) * inv_s * 2.0 - 1.0
             dx, dy, dz = Sky.face_uv_to_dir(face_idx, u_ext, v_ext)
             n_face, nu, nv = Sky.dir_to_face_uv(dx, dy, dz)
             r, g, b, a = Sky.sample_bilinear_clamped(faces[n_face], (nu + 1.0) * 0.5, (nv + 1.0) * 0.5)
-            di = (py * pw + px) * 4
+            di = (pad_y * pw + pad_x) * 4
             dst_ptr[di] = r
             dst_ptr[di + 1] = g
             dst_ptr[di + 2] = b
@@ -375,8 +375,8 @@ module Luster
         pw.times do |y|
           s_row = y * pw * 4
           h_row = y * out_size * 4
-          out_size.times do |ox|
-            start, weights = taps[ox]
+          out_size.times do |out_x|
+            start, weights = taps[out_x]
             r = 0.0_f32
             g = 0.0_f32
             b = 0.0_f32
@@ -388,7 +388,7 @@ module Luster
               b += src[si + 2] * w
               a += src[si + 3] * w
             end
-            hi = h_row + ox * 4
+            hi = h_row + out_x * 4
             h_ptr[hi] = r
             h_ptr[hi + 1] = g
             h_ptr[hi + 2] = b
@@ -401,22 +401,22 @@ module Luster
         dst = out_img.pixels.to_unsafe
 
         # Vertical pass: out_size x pw -> out_size x out_size
-        out_size.times do |oy|
-          start, weights = taps[oy]
-          d_row = oy * out_size * 4
-          out_size.times do |ox|
+        out_size.times do |out_y|
+          start, weights = taps[out_y]
+          d_row = out_y * out_size * 4
+          out_size.times do |out_x|
             r = 0.0_f32
             g = 0.0_f32
             b = 0.0_f32
             a = 0.0_f32
             weights.each_with_index do |w, k|
-              hi = ((start + k) * out_size + ox) * 4
+              hi = ((start + k) * out_size + out_x) * 4
               r += h_ptr[hi] * w
               g += h_ptr[hi + 1] * w
               b += h_ptr[hi + 2] * w
               a += h_ptr[hi + 3] * w
             end
-            di = d_row + ox * 4
+            di = d_row + out_x * 4
             if is_hdr
               dst[di] = Math.max(0.0_f32, r)
               dst[di + 1] = Math.max(0.0_f32, g)

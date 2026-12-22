@@ -4,7 +4,7 @@ A pure-Crystal PBR & game texture pipeline library and native CLI with first-cla
 
 ## Features
 
-- **Zero C dependencies** — single native binary built with Crystal and `naqvis/crimage`, featuring a pure-Crystal streaming PNG encoder (`8`/`16`-bit with `--png-compression` presets), pure-Crystal **TGA**, **Radiance HDR (`.hdr`)**, **KTX2** (with parallel level-4 ZLIB supercompression, optional Zstandard via `zstd` CLI, and optional BasisU `toktx`/`basisu`/`ktx`/`facet` delegation), and **DX10 DDS** codecs, plus **WebP** (optional `cwebp` or pure-Crystal VP8L fallback).
+- **Zero C dependencies** — single native binary built with Crystal and `naqvis/crimage`, featuring a pure-Crystal streaming PNG encoder (`8`/`16`-bit with `--png-compression` presets), pure-Crystal **TGA**, **Radiance HDR (`.hdr`)**, **KTX2** (2D, cubemap, and native 3D `pixel_depth > 0` via `Luster::Volume`, with parallel level-4 ZLIB supercompression, optional Zstandard via `zstd` CLI, and optional BasisU `toktx`/`basisu`/`ktx`/`facet` delegation), and **DX10 DDS** codecs, plus **WebP** (optional `cwebp` or pure-Crystal VP8L fallback).
 - **Linear-light `Float32` pipeline & multi-core scaling** — exact IEC 61966-2-1 sRGB ↔ Linear transfer math with 8-bit sRGB decode LUTs, IEEE 754 Float16/Float32 GPU formats, wave-synchronized BFS alpha bleed, cache-friendly separable resampling, low-RSS streamed single-channel `pack`/`cook` decoding, `@[TargetFeature]` SIMD hot loops (NEON/AVX2), and multi-core execution across resize, normal math, multi-file ORM packing, cubemap faces/mips, KTX2 zlib mips, and `cook`/`check`/`inspect` worker pools.
 - **Space & skybox toolkit (`sky` / `cube`)** — convert 2:1 equirectangular panoramas ↔ 6-face cubemaps ↔ horizontal/vertical crosses & strips, adjust HDR EV exposure, and apply ACES/Reinhard tonemapping.
 - **In-memory `IO`/`Bytes`-first library API** — unified `Luster::TextureContainer` (`encode_gpu_container` / `decode_container`) so companion tools like [`facet`](https://github.com/spbeck/facet) and `geode` can decode, resize, pack, mipmap, and re-encode `.glb` and GPU container textures without temporary files.
@@ -38,6 +38,14 @@ luster pack --orm --ao hull_ao.png --gloss hull_gloss.png --metal hull_metal.png
 luster pack --r mask.png:r --g 1.0 --b height.png:luma --a mask.png:a --bit-depth 16 -o packed.png
 luster resize decal.png --lossless -o decal.webp
 
+# Unpack ORM or individual channels (supports --invert-r/g/b/a)
+luster unpack hull_orm.png --orm -o split/
+luster unpack hull_orm.png --g hull_gloss.png --invert-g --a hull_alpha.png
+
+# Deterministic 2D crop, flip, orthogonal rotate, and pad (with GL/DX --normal vector fixup)
+luster transform sprite.png --crop 4,4,64,64 --flip h --rotate 90 --pad-pot --pad-mode edge -o out.png
+luster transform hull_normal.png --flip v --rotate 90 --normal --normal-convention gl -o hull_normal_rot.png
+
 # Normal map operations (flip Y, renormalize, height->normal, RNM detail blend)
 luster normal height.png --from-height --strength 2.0 --filter scharr --wrap --bit-depth 16 -o normal.png
 luster normal base_nrm.png --blend-detail micro_nrm.png --detail-strength 0.5 -o out_nrm.png
@@ -47,13 +55,15 @@ luster resize albedo.png --max-size 1024 --bleed --png-compression fast -o albed
 luster resize assets/textures/ --in-place -r --color-max-size 1024 --normal-max-size 1024 --orm-max-size 512 --data-max-size 512 --config rules.yml
 luster bleed decal.png --radius 8 -o decal_bled.png
 
-# Generate linear-space mipmap chains, preview strips, or KTX2/DDS GPU containers (uncompressed, Zlib, Zstd via optional zstd CLI, or BasisU via toktx/basisu/ktx/facet)
+# Generate linear-space mipmap chains, 3D KTX2 volumes from slice sheets, Toksvig roughness mips, or preview strips
 luster mips hull_albedo.png -o hull_albedo.ktx2 --supercompression zlib
 luster mips hull_albedo.png -o hull_albedo_zstd.ktx2 --supercompression zstd
 luster mips hull_normal.png --normal -o hull_normal.ktx2 --ktx2-mode uastc --no-rdo
+luster mips hull_orm.png --toksvig-normal hull_normal.png --toksvig-strength 1.0 -o hull_orm_toksvig.ktx2
+luster mips volume_sheet.png --slices 8x8 --depth 64 --supercompression zlib -o volume.ktx2
 luster mips hull_normal.png --normal --strip -o hull_normal_mips.png
 
-# Convert HDR space skyboxes & planet maps (equirectangular <-> cubemap/cross/strip)
+# Convert HDR space skyboxes & planet maps (equirectangular <-> cubemap/cross/strip; seam-aware cubemap mips enabled by default)
 luster sky nebula.hdr --to cubemap --face-size 512 --mips --pixel-format rgba16f -o nebula_sky.ktx2
 luster cube nebula_sky.ktx2 --to equirect --exposure -1.0 --tonemap aces -o nebula_preview.png
 
