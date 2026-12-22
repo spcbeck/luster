@@ -45,7 +45,7 @@ module Luster
             opt_parser.on("--toksvig-normal FILE", "Bake Toksvig specular-AA roughness variance from normal map FILE") { |v| toksvig_normal_path = v }
             opt_parser.on("--toksvig-channel CH", "Target channel for Toksvig roughness: r, g, b, a, or luma (default g for ORM else luma)") { |v| toksvig_channel_spec = v }
             opt_parser.on("--toksvig-strength VAL", "Toksvig variance strength multiplier (default 1.0)") { |v| toksvig_strength = v.to_f32 }
-            opt_parser.on("--pixel-format FMT", "GPU container pixel format: rgba8, rgba8_srgb, rgba16f, rgba32f") { |v| pixel_format = GPUPixelFormat.parse(v) }
+            opt_parser.on("--pixel-format FMT", "GPU container pixel format: rgba8, rgba8_srgb, rgba16f, rgba32f, bc7, bc7_srgb, etc2, etc2_srgb, etc2_rgb8, etc2_rgb8_srgb") { |v| pixel_format = GPUPixelFormat.parse(v) }
             opt_parser.on("--supercompression MODE", "KTX2 supercompression: none (default), zlib, or zstd") { |v| supercompression = Codec::KTX2::Supercompression.parse(v) }
             opt_parser.on("--ktx2-mode MODE", "BasisU KTX2 encoding mode: auto, uastc, etc1s, xuastc[_WxH], uastc_hdr_4x4, or uastc_hdr_6x6i") { |v| ktx2_mode = Ktx2Mode.parse(v) }
             opt_parser.on("--no-rdo", "Disable BasisU UASTC RDO optimization for faster encoding") { no_rdo = true }
@@ -124,11 +124,55 @@ module Luster
               return 0
             end
 
+            if toksvig_normal_path && normal_mode
+              raise ValidationError.new("--toksvig-normal cannot be combined with --normal")
+            end
+            if pf = pixel_format
+              if ktx2_mode && pf.block_compressed?
+                raise ValidationError.new("Cannot combine --ktx2-mode with block-compressed --pixel-format '#{pf.label}'")
+              end
+              if out_fmt && out_fmt.dds? && !pf.dds_supported?
+                raise ValidationError.new("DDS containers do not support --pixel-format '#{pf.label}' (use ktx2 for ETC2 or bc7/rgba for dds)")
+              end
+            end
+
             if !strip && out_fmt && out_fmt.ktx2? && (km = ktx2_mode)
               if pf = pixel_format
                 if pf == GPUPixelFormat::RGBA16F || pf == GPUPixelFormat::RGBA32F
                   raise ValidationError.new("BasisU --ktx2-mode '#{km.label}' does not support floating-point --pixel-format '#{pf.label}' (omit --pixel-format or use rgba8/rgba8_srgb)")
                 end
+              end
+              if tn_path = toksvig_normal_path
+                toksvig_ch = if ch_str = toksvig_channel_spec
+                               Transforms::Pack::ChannelSelector.parse?(ch_str) ||
+                                 raise ValidationError.new("Unsupported --toksvig-channel '#{ch_str}' (expected r, g, b, a, or luma)")
+                             elsif detected_slot.orm?
+                               Transforms::Pack::ChannelSelector::G
+                             else
+                               Transforms::Pack::ChannelSelector::Luma
+                             end
+                normal_img = Luster.read(tn_path, color_space: ColorSpace::Linear)
+                levels = Transforms::Mips.generate_toksvig(
+                  img,
+                  normal_img,
+                  channel: toksvig_ch,
+                  strength: toksvig_strength,
+                  max_levels: max_levels,
+                  filter: filter,
+                  bleed: bleed,
+                  bleed_radius: bleed_radius
+                )
+                Luster.write_basisu_ktx2(
+                  out_target,
+                  levels,
+                  mode: km,
+                  is_data: true,
+                  is_normal: false,
+                  quality: quality,
+                  rdo: !no_rdo
+                )
+                stdout.puts "Wrote #{out_target} (#{img.width}x#{img.height}, #{levels.size} mip levels, BasisU #{km.label}, ktx2)"
+                return 0
               end
               src_img = bleed ? Transforms::Bleed.call(img, radius: bleed_radius) : img
               is_data = normal_mode || img.color_space.linear? || detected_slot.linear?
@@ -145,10 +189,6 @@ module Luster
               )
               stdout.puts "Wrote #{out_target} (#{img.width}x#{img.height}, BasisU #{km.label}, ktx2)"
               return 0
-            end
-
-            if toksvig_normal_path && normal_mode
-              raise ValidationError.new("--toksvig-normal cannot be combined with --normal")
             end
 
             levels = if tn_path = toksvig_normal_path
@@ -192,7 +232,8 @@ module Luster
                   [[strip_img]],
                   format: fmt,
                   pixel_format: pixel_format,
-                  supercompression: supercompression
+                  supercompression: supercompression,
+                  quality: quality
                 )
               else
                 Luster.write(out_target, strip_img, format: fmt, quality: quality, lossless: lossless, png_compression: png_compression)
@@ -209,7 +250,8 @@ module Luster
                 packed,
                 format: out_fmt,
                 pixel_format: pixel_format,
-                supercompression: supercompression
+                supercompression: supercompression,
+                quality: quality
               )
               stdout.puts "Wrote #{out_target} (#{img.width}x#{img.height}, #{levels.size} mip levels, #{out_fmt.label})"
               return 0

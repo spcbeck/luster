@@ -183,6 +183,14 @@ module Luster
         if !@toksvig_strength.finite? || @toksvig_strength < 0.0_f32
           raise ValidationError.new("toksvig_strength must be >= 0 (got #{@toksvig_strength})")
         end
+        if pf = @pixel_format
+          if @ktx2_mode && pf.block_compressed?
+            raise ValidationError.new("Cannot combine --ktx2-mode with block-compressed --pixel-format '#{pf.label}'")
+          end
+          if @format.dds? && !pf.dds_supported?
+            raise ValidationError.new("DDS containers do not support pixel format '#{pf.label}' (use ktx2 for ETC2 or bc7/rgba for dds)")
+          end
+        end
       end
 
       def options_signature : String
@@ -529,24 +537,46 @@ module Luster
 
         if options.toksvig? && has_normal_input?(set, options)
           if raw_normal = build_normal_unresized(set, options)
-            if options.mips? && options.format.gpu_container? && options.ktx2_mode.nil?
-              levels = Transforms::Mips.generate_toksvig(
-                orm_img,
-                raw_normal,
-                channel: Transforms::Pack::ChannelSelector::G,
-                strength: options.toksvig_strength,
-                filter: options.filter
-              ).map { |lvl| [lvl] }
-              effective_pf = resolve_gpu_pixel_format(orm_img, options.pixel_format)
-              Luster.write_gpu_container(
-                out_path,
-                levels,
-                format: options.format,
-                pixel_format: effective_pf,
-                supercompression: options.supercompression,
-                atomic: true
-              )
-              return out_path
+            if options.mips? && options.format.gpu_container?
+              if options.ktx2_mode.nil?
+                levels = Transforms::Mips.generate_toksvig(
+                  orm_img,
+                  raw_normal,
+                  channel: Transforms::Pack::ChannelSelector::G,
+                  strength: options.toksvig_strength,
+                  filter: options.filter
+                ).map { |lvl| [lvl] }
+                effective_pf = resolve_gpu_pixel_format(orm_img, options.pixel_format)
+                Luster.write_gpu_container(
+                  out_path,
+                  levels,
+                  format: options.format,
+                  pixel_format: effective_pf,
+                  supercompression: options.supercompression,
+                  atomic: true,
+                  quality: options.quality
+                )
+                return out_path
+              elsif (km = options.ktx2_mode) && options.format.ktx2? && Codec::BasisU.supports_custom_mips?(km)
+                levels = Transforms::Mips.generate_toksvig(
+                  orm_img,
+                  raw_normal,
+                  channel: Transforms::Pack::ChannelSelector::G,
+                  strength: options.toksvig_strength,
+                  filter: options.filter
+                )
+                Luster.write_basisu_ktx2(
+                  out_path,
+                  levels,
+                  mode: km,
+                  is_data: true,
+                  is_normal: false,
+                  quality: options.quality,
+                  atomic: true,
+                  rdo: options.ktx2_rdo?
+                )
+                return out_path
+              end
             end
 
             Transforms::Normal.toksvig_apply!(
@@ -557,7 +587,7 @@ module Luster
               filter: Transforms::Resize::Filter::Box
             )
             if options.mips? && options.format.ktx2? && options.ktx2_mode
-              warnings << "Toksvig applied to base ORM for '#{set.name}'; BasisU generates its own mipmaps"
+              warnings << "Toksvig applied to base ORM for '#{set.name}'; BasisU custom mip preservation requires 'basisu' or 'toktx' on PATH"
             end
           end
         end
@@ -706,14 +736,15 @@ module Luster
                 Codec::BasisU.encode_ktx2_hdr(levels, io, mode: km, quality: options.quality, gen_mips: options.mips?)
               end
             else
-              pf = options.pixel_format || (cmap[0].color_space.hdr? ? GPUPixelFormat::RGBA16F : nil)
+              pf = resolve_gpu_pixel_format(cmap[0], options.pixel_format) || (cmap[0].color_space.hdr? ? GPUPixelFormat::RGBA16F : nil)
               Luster.write_gpu_container(
                 out_path,
                 levels,
                 format: out_fmt,
                 pixel_format: pf,
                 supercompression: options.supercompression,
-                atomic: true
+                atomic: true,
+                quality: options.quality
               )
             end
             return [out_path]
@@ -783,14 +814,15 @@ module Luster
           end
         elsif out_fmt.gpu_container?
           levels = options.mips? ? Transforms::Mips.generate(image, filter: options.filter).map { |lvl| [lvl] } : [[image]]
-          pf = options.pixel_format || (image.color_space.hdr? ? GPUPixelFormat::RGBA16F : nil)
+          pf = resolve_gpu_pixel_format(image, options.pixel_format) || (image.color_space.hdr? ? GPUPixelFormat::RGBA16F : nil)
           Luster.write_gpu_container(
             path,
             levels,
             format: out_fmt,
             pixel_format: pf,
             supercompression: options.supercompression,
-            atomic: true
+            atomic: true,
+            quality: options.quality
           )
         else
           Luster.write(
@@ -847,15 +879,7 @@ module Luster
       end
 
       private def self.resolve_gpu_pixel_format(image : Image, pixel_format : GPUPixelFormat?) : GPUPixelFormat?
-        if pf = pixel_format
-          if image.color_space.linear? && pf == GPUPixelFormat::RGBA8SRGB
-            GPUPixelFormat::RGBA8Unorm
-          elsif image.color_space.srgb? && pf == GPUPixelFormat::RGBA8Unorm
-            GPUPixelFormat::RGBA8SRGB
-          else
-            pf
-          end
-        end
+        pixel_format.try(&.for_color_space_variant(image.color_space))
       end
 
       def self.write_cooked_texture(
@@ -868,6 +892,9 @@ module Luster
       ) : Nil
         if options.format.ktx2? && (km = options.ktx2_mode)
           if pf = options.pixel_format
+            if pf.block_compressed?
+              raise ValidationError.new("Cannot combine --ktx2-mode '#{km.label}' with block-compressed pixel_format '#{pf.label}'")
+            end
             if pf == GPUPixelFormat::RGBA16F || pf == GPUPixelFormat::RGBA32F
               raise ValidationError.new("BasisU --ktx2-mode '#{km.label}' does not support floating-point pixel_format '#{pf.label}' (omit pixel_format or use rgba8/rgba8_srgb)")
             end
@@ -896,7 +923,8 @@ module Luster
             format: options.format,
             pixel_format: effective_pf,
             supercompression: options.supercompression,
-            atomic: atomic
+            atomic: atomic,
+            quality: options.quality
           )
         else
           Luster.write(

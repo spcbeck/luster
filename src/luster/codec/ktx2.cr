@@ -222,8 +222,10 @@ module Luster
         is_3d = info.depth > 0
         eff_depth = is_3d ? info.depth : 1
 
-        pixel_format = GPUPixelFormat.from_vk_format?(info.vk_format) ||
-                       raise FormatError.new("Unsupported KTX2 vkFormat #{info.vk_format_name} (#{info.vk_format}); only RGBA8/RGBA16F/RGBA32F are decodable in pure Crystal")
+        pixel_format = GPUPixelFormat.from_vk_format?(info.vk_format)
+        if pixel_format.nil? || pixel_format.block_compressed?
+          raise FormatError.new("Unsupported KTX2 vkFormat #{info.vk_format_name} (#{info.vk_format}); only RGBA8/RGBA16F/RGBA32F are decodable in pure Crystal")
+        end
 
         supercomp = Supercompression.from_value?(info.supercompression_raw) ||
                     raise FormatError.new("Unsupported KTX2 supercompression scheme #{info.supercompression_raw}")
@@ -312,9 +314,10 @@ module Luster
         supercompression : Supercompression = Supercompression::None,
         zlib_level : Int32 = DEFAULT_ZLIB_LEVEL,
         zstd_level : Int32 = DEFAULT_ZSTD_LEVEL,
+        quality : Int32 = 90,
       ) : Nil
         fmt = pixel_format || GPUPixelFormat.for_color_space(image.color_space)
-        encode([[image]], io, fmt, supercompression, zlib_level, zstd_level)
+        encode([[image]], io, fmt, supercompression, zlib_level, zstd_level, quality: quality)
       end
 
       def self.encode(
@@ -324,9 +327,10 @@ module Luster
         supercompression : Supercompression = Supercompression::None,
         zlib_level : Int32 = DEFAULT_ZLIB_LEVEL,
         zstd_level : Int32 = DEFAULT_ZSTD_LEVEL,
+        quality : Int32 = 90,
       ) : Nil
         fmt = pixel_format || GPUPixelFormat.for_color_space(cubemap.color_space)
-        encode([cubemap.faces], io, fmt, supercompression, zlib_level, zstd_level)
+        encode([cubemap.faces], io, fmt, supercompression, zlib_level, zstd_level, quality: quality)
       end
 
       # Encodes a single 3D `Volume` into a spec-compliant Khronos KTX2 container (`pixelDepth >= 1`).
@@ -356,6 +360,9 @@ module Luster
 
         base_w, base_h, base_d, level_count = Binary.validate_volume_mip_chain(volumes, "KTX2")
         fmt = pixel_format || GPUPixelFormat.for_color_space(volumes[0].color_space)
+        if fmt.block_compressed?
+          raise ValidationError.new("Block-compressed pixel format '#{fmt.label}' is not supported for 3D KTX2 volumes")
+        end
         mip_levels = volumes.map(&.slices)
 
         write_container(
@@ -383,6 +390,7 @@ module Luster
         supercompression : Supercompression = Supercompression::None,
         zlib_level : Int32 = DEFAULT_ZLIB_LEVEL,
         zstd_level : Int32 = DEFAULT_ZSTD_LEVEL,
+        quality : Int32 = 90,
       ) : Nil
         validate_encode_compression(supercompression, zlib_level, zstd_level)
         zstd_bin = supercompression.zstd? ? find_zstd_executable : nil
@@ -404,7 +412,8 @@ module Luster
           supercompression: supercompression,
           zlib_level: zlib_level,
           zstd_level: zstd_level,
-          zstd_bin: zstd_bin
+          zstd_bin: zstd_bin,
+          quality: quality
         )
       end
 
@@ -438,7 +447,28 @@ module Luster
         zlib_level : Int32,
         zstd_level : Int32,
         zstd_bin : String?,
+        quality : Int32 = 90,
       ) : Nil
+        # Encode block payloads before emitting headers so backend errors fail cleanly.
+        raw_levels = if fmt.block_compressed?
+                       block_levels = BlockEncoder.encode_blocks(mip_levels, fmt, quality: quality)
+                       Array(Bytes).new(level_count) do |lvl|
+                         buf = IO::Memory.new
+                         block_levels[lvl].each do |face_bytes|
+                           buf.write(face_bytes)
+                         end
+                         buf.to_slice
+                       end
+                     else
+                       Array(Bytes).new(level_count) do |lvl|
+                         buf = IO::Memory.new
+                         mip_levels[lvl].each do |img|
+                           buf.write(fmt.image_to_raw(img))
+                         end
+                         buf.to_slice
+                       end
+                     end
+
         dfd = build_dfd(fmt)
         kvd = build_kvd({
           "KTXorientation" => orientation,
@@ -448,18 +478,13 @@ module Luster
         level_index_bytes = level_count * 24
         dfd_offset = 80 + level_index_bytes
         kvd_offset = dfd_offset + dfd.size
-        # KTX2 spec: uncompressed level data must be aligned to lcm(typeSize * 4, 4) (at least 4 bytes).
-        align = Math.max(4, fmt.bytes_per_pixel)
+        # KTX2 spec: uncompressed level data must be aligned to lcm(texelBlockSize, 4) (or 1 when supercompressed).
+        align = if fmt.block_compressed?
+                  supercompression.none? ? Math.max(4, fmt.bytes_per_block) : 1
+                else
+                  Math.max(4, fmt.bytes_per_pixel)
+                end
         data_start = align_up(kvd_offset + kvd.size, align)
-
-        # Build payload bytes per level (stored smallest mip first in file body, indexed mip 0 first).
-        raw_levels = Array(Bytes).new(level_count) do |lvl|
-          buf = IO::Memory.new
-          mip_levels[lvl].each do |img|
-            buf.write(fmt.image_to_raw(img))
-          end
-          buf.to_slice
-        end
 
         stored_levels = compress_levels(raw_levels, supercompression, zlib_level, zstd_level, zstd_bin)
 
@@ -519,6 +544,10 @@ module Luster
       end
 
       private def self.build_dfd(fmt : GPUPixelFormat) : Bytes
+        if fmt.block_compressed?
+          return build_block_dfd(fmt)
+        end
+
         # Khronos DFD v1.3 basic block: 4-byte totalSize + 24-byte header + 4 * 16-byte sample descriptors = 92 bytes
         buf = Bytes.new(92, 0_u8)
         Binary.encode_u32(buf, 0, 92_u32)
@@ -552,6 +581,57 @@ module Luster
             Binary.encode_u32(buf, s_off + 8, 0_u32)
             Binary.encode_u32(buf, s_off + 12, 255_u32)
           end
+        end
+
+        buf
+      end
+
+      private def self.build_block_dfd(fmt : GPUPixelFormat) : Bytes
+        is_etc2_rgba = fmt == GPUPixelFormat::ETC2RGBA8Unorm || fmt == GPUPixelFormat::ETC2RGBA8SRGB
+        total_size = is_etc2_rgba ? 60 : 44
+        buf = Bytes.new(total_size, 0_u8)
+        Binary.encode_u32(buf, 0, total_size.to_u32)
+        Binary.encode_u16(buf, 4, 0_u16)
+        Binary.encode_u16(buf, 6, 0_u16)
+        Binary.encode_u16(buf, 8, 2_u16)
+        Binary.encode_u16(buf, 10, (total_size - 4).to_u16)
+
+        buf[12] = fmt.bc7? ? 134_u8 : 161_u8 # colorModel: BC7=134, ETC2=161
+        buf[13] = 1_u8                       # colorPrimaries = BT709 / sRGB
+        buf[14] = fmt.srgb? ? 2_u8 : 1_u8    # transferFunction: 2=sRGB, 1=Linear
+        buf[15] = 0_u8                       # flags
+        buf[16] = 3_u8                       # texelBlockDimension[0] = 4-1
+        buf[17] = 3_u8                       # texelBlockDimension[1] = 4-1
+        buf[20] = fmt.bytes_per_block.to_u8  # bytesPlane[0]
+
+        if is_etc2_rgba
+          # Sample 0: Alpha (EAC, bits 0..63, channel 15, linear flag 0x10 for sRGB)
+          Binary.encode_u16(buf, 28, 0_u16)
+          buf[30] = 63_u8
+          buf[31] = fmt.srgb? ? (15_u8 | 0x10_u8) : 15_u8
+          Binary.encode_u32(buf, 36, 0_u32)
+          Binary.encode_u32(buf, 40, UInt32::MAX)
+
+          # Sample 1: RGB (ETC2, bits 64..127, channel 2)
+          Binary.encode_u16(buf, 44, 64_u16)
+          buf[46] = 63_u8
+          buf[47] = 2_u8
+          Binary.encode_u32(buf, 52, 0_u32)
+          Binary.encode_u32(buf, 56, UInt32::MAX)
+        elsif fmt.bc7?
+          # Single 128-bit BC7 sample (bits 0..127, channel 0)
+          Binary.encode_u16(buf, 28, 0_u16)
+          buf[30] = 127_u8
+          buf[31] = 0_u8
+          Binary.encode_u32(buf, 36, 0_u32)
+          Binary.encode_u32(buf, 40, UInt32::MAX)
+        else
+          # Single 64-bit ETC2 RGB8 sample (bits 0..63, channel 2)
+          Binary.encode_u16(buf, 28, 0_u16)
+          buf[30] = 63_u8
+          buf[31] = 2_u8
+          Binary.encode_u32(buf, 36, 0_u32)
+          Binary.encode_u32(buf, 40, UInt32::MAX)
         end
 
         buf

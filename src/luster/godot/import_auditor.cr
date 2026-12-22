@@ -123,7 +123,8 @@ module Luster
           end
         end
 
-        if max_dim >= 512 && !skip_hdr_or_cube && info.bit_depth < 16
+        already_block_compressed = info.format.gpu_container? && !info.lossless?
+        if max_dim >= 512 && !skip_hdr_or_cube && !already_block_compressed && info.bit_depth < 16
           compress_mode = parsed.param("compress/mode")
           if compress_mode == "0" || compress_mode == "3"
             mode_label = compress_mode == "0" ? "Lossless" : "VRAM Uncompressed"

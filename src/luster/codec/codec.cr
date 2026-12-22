@@ -9,6 +9,7 @@ require "./hdr"
 require "./ktx2"
 require "./basisu"
 require "./dds"
+require "./block_encoder"
 
 module Luster
   # Supported image and GPU container formats.
@@ -590,12 +591,13 @@ module Luster
       format : Format,
       pixel_format : GPUPixelFormat? = nil,
       supercompression : KTX2::Supercompression = KTX2::Supercompression::None,
+      quality : Int32 = 90,
     ) : Nil
       case format
       in Format::KTX2
-        KTX2.encode(mip_levels, io, pixel_format: pixel_format, supercompression: supercompression)
+        KTX2.encode(mip_levels, io, pixel_format: pixel_format, supercompression: supercompression, quality: quality)
       in Format::DDS
-        DDS.encode(mip_levels, io, pixel_format: pixel_format)
+        DDS.encode(mip_levels, io, pixel_format: pixel_format, quality: quality)
       in Format::PNG, Format::JPEG, Format::WebP, Format::TGA, Format::HDR
         raise ValidationError.new("Format '#{format.label}' is not a GPU container format (expected ktx2 or dds)")
       end
@@ -606,9 +608,10 @@ module Luster
       format : Format,
       pixel_format : GPUPixelFormat? = nil,
       supercompression : KTX2::Supercompression = KTX2::Supercompression::None,
+      quality : Int32 = 90,
     ) : Bytes
       io = IO::Memory.new
-      encode_gpu_container(mip_levels, io, format, pixel_format, supercompression)
+      encode_gpu_container(mip_levels, io, format, pixel_format, supercompression, quality: quality)
       io.to_slice
     end
 

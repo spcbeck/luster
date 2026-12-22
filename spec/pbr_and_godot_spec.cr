@@ -268,7 +268,7 @@ describe "PBR detection, Godot 4 emitters, import auditor, and manifest cooking"
         {"defaults:\n  format: bmp", "invalid format"},
         {"defaults:\n  filter: gaussian", "invalid filter"},
         {"defaults:\n  normal_convention: maya", "invalid normal_convention"},
-        {"defaults:\n  pixel_format: bc7", "invalid pixel_format"},
+        {"defaults:\n  pixel_format: astc_4x4", "invalid pixel_format"},
         {"defaults:\n  supercompression: lz4", "invalid supercompression"},
         {"defaults:\n  bit_depth: 12", "invalid bit_depth"},
       ]

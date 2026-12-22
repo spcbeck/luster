@@ -119,7 +119,12 @@ module Luster
       BACKENDS = {"toktx", "basisu", "ktx", "facet"}
 
       class_property in_process_ldr_encoder : Proc(Image, Ktx2Mode, Bool, Bool, Int32, Bool, Bool, Bytes)? = nil
+      class_property in_process_ldr_mips_encoder : Proc(Array(Image), Ktx2Mode, Bool, Bool, Int32, Bool, Bytes)? = nil
       class_property in_process_hdr_encoder : Proc(Array(Array(Image)), Ktx2Mode, Int32, Bool, Bytes)? = nil
+
+      def self.supports_custom_mips?(mode : Ktx2Mode) : Bool
+        mode.hdr? || !in_process_ldr_mips_encoder.nil? || !select_ldr_mips_backend(mode).nil?
+      end
 
       def self.backend : String?
         BACKENDS.each do |bin|
@@ -261,6 +266,142 @@ module Luster
         io.to_slice
       end
 
+      def self.encode_ktx2(
+        mips : Array(Image),
+        io : IO,
+        mode : Ktx2Mode = Ktx2Mode::Auto,
+        is_data : Bool = false,
+        is_normal : Bool = false,
+        quality : Int32 = 85,
+        rdo : Bool = true,
+      ) : Nil
+        Binary.validate_mip_chain(mips.map { |lvl| [lvl] }, "BasisU")
+
+        if mode.hdr?
+          encode_ktx2_hdr(mips.map { |lvl| [lvl] }, io, mode: mode, quality: quality, gen_mips: mips.size > 1)
+          return
+        end
+
+        if mips.size == 1
+          encode_ktx2(
+            mips[0],
+            io,
+            mode: mode,
+            is_data: is_data,
+            is_normal: is_normal,
+            quality: quality,
+            gen_mips: false,
+            rdo: rdo
+          )
+          return
+        end
+
+        if hook = in_process_ldr_mips_encoder
+          io.write(hook.call(mips, mode, is_data, is_normal, quality, rdo))
+          return
+        end
+
+        bin_name = select_ldr_mips_backend(mode)
+        unless bin_name
+          raise FormatError.new("BasisU KTX2 custom mip encoding for mode '#{mode.label}' requires 'basisu' (or 'toktx' for uastc/etc1s) on PATH or an in-process mip encoder hook")
+        end
+
+        bin_path = Process.find_executable(bin_name) ||
+                   raise FormatError.new("BasisU KTX2 backend '#{bin_name}' disappeared from PATH")
+
+        use_uastc = mode.uastc?(is_data)
+        q = quality.clamp(1, 100)
+        uastc_level = if q <= 40
+                        0
+                      elsif q <= 75
+                        1
+                      elsif q <= 90
+                        2
+                      else
+                        3
+                      end
+        etc1s_qlevel = (1 + (q * 254) // 100).clamp(1, 255)
+
+        tmp_dir = File.tempname("luster_basisu_mips_")
+        Dir.mkdir_p(tmp_dir)
+        begin
+          out_ktx2 = File.join(tmp_dir, "output.ktx2")
+          cmd_args = if bin_name == "basisu"
+                       in_dds = File.join(tmp_dir, "input_mips.dds")
+                       src_pf = is_data ? GPUPixelFormat::RGBA8Unorm : GPUPixelFormat::RGBA8SRGB
+                       File.open(in_dds, "wb") do |file|
+                         DDS.encode(mips.map { |lvl| [lvl] }, file, pixel_format: src_pf)
+                       end
+                       build_mips_backend_args(
+                         bin_name: bin_name,
+                         inputs: [in_dds],
+                         out_ktx2: out_ktx2,
+                         use_uastc: use_uastc,
+                         is_data: is_data,
+                         quality: q,
+                         uastc_level: uastc_level,
+                         etc1s_qlevel: etc1s_qlevel,
+                         rdo: rdo,
+                         mode: mode
+                       )
+                     else
+                       mip_pngs = Array(String).new(mips.size) do |idx|
+                         mip_path = File.join(tmp_dir, "mip_#{idx}.png")
+                         encode_img = ensure_color_space_tag(mips[idx], is_data)
+                         Luster.write(mip_path, encode_img, format: Format::PNG, bit_depth: 8, png_compression: PngCompression::Fast)
+                         mip_path
+                       end
+                       build_mips_backend_args(
+                         bin_name: bin_name,
+                         inputs: mip_pngs,
+                         out_ktx2: out_ktx2,
+                         use_uastc: use_uastc,
+                         is_data: is_data,
+                         quality: q,
+                         uastc_level: uastc_level,
+                         etc1s_qlevel: etc1s_qlevel,
+                         rdo: rdo,
+                         mode: mode
+                       )
+                     end
+
+          out_io = IO::Memory.new
+          err_io = IO::Memory.new
+          status = Process.run(bin_path, args: cmd_args, output: out_io, error: err_io)
+          unless status.success? && File.file?(out_ktx2) && File.size(out_ktx2) > 0
+            detail = err_io.to_s.strip
+            detail = out_io.to_s.strip if detail.empty?
+            raise FormatError.new("#{bin_name} BasisU KTX2 custom-mip encoding failed (exit #{status.exit_code})#{detail.empty? ? "" : ": #{detail}"}")
+          end
+
+          encoded = Luster.read_file_bytes(out_ktx2, action: "read")
+          io.write(encoded)
+        ensure
+          FileUtils.rm_rf(tmp_dir) if Dir.exists?(tmp_dir)
+        end
+      end
+
+      def self.encode_ktx2(
+        mips : Array(Image),
+        mode : Ktx2Mode = Ktx2Mode::Auto,
+        is_data : Bool = false,
+        is_normal : Bool = false,
+        quality : Int32 = 85,
+        rdo : Bool = true,
+      ) : Bytes
+        io = IO::Memory.new
+        encode_ktx2(
+          mips,
+          io,
+          mode: mode,
+          is_data: is_data,
+          is_normal: is_normal,
+          quality: quality,
+          rdo: rdo
+        )
+        io.to_slice
+      end
+
       def self.encode_ktx2_hdr(
         mip_levels : Array(Array(Image)),
         io : IO,
@@ -324,6 +465,24 @@ module Luster
         io.to_slice
       end
 
+      private def self.ensure_color_space_tag(image : Image, is_data : Bool) : Image
+        if is_data
+          if image.color_space.linear?
+            image
+          else
+            copy = image.clone
+            copy.color_space = ColorSpace::Linear
+            copy
+          end
+        elsif image.color_space.srgb?
+          image
+        else
+          copy = image.clone
+          copy.color_space = ColorSpace::SRGB
+          copy
+        end
+      end
+
       private def self.select_ldr_backend(mode : Ktx2Mode) : String?
         if mode.xuastc?
           return "facet" if Process.find_executable("facet")
@@ -331,6 +490,60 @@ module Luster
           return
         end
         backend
+      end
+
+      private def self.select_ldr_mips_backend(mode : Ktx2Mode) : String?
+        return "basisu" if Process.find_executable("basisu")
+        return "toktx" if !mode.xuastc? && Process.find_executable("toktx")
+        nil
+      end
+
+      def self.build_mips_backend_args(
+        bin_name : String,
+        inputs : Array(String),
+        out_ktx2 : String,
+        use_uastc : Bool,
+        is_data : Bool,
+        quality : Int32,
+        uastc_level : Int32,
+        etc1s_qlevel : Int32,
+        rdo : Bool,
+        mode : Ktx2Mode = Ktx2Mode::Auto,
+      ) : Array(String)
+        case bin_name
+        when "basisu"
+          args = ["-ktx2"]
+          if mode.xuastc?
+            args << "-#{mode.label.sub("xuastc_", "xuastc_ldr_")}" << "-q" << quality.to_s
+          elsif use_uastc
+            args << "-uastc" << "-uastc_level" << uastc_level.to_s
+            args << "-uastc_rdo_l" << "1.0" if rdo && !is_data
+          else
+            args << "-q" << etc1s_qlevel.to_s
+          end
+          args << (is_data ? "-linear" : "-srgb")
+          args << "-output_file" << out_ktx2
+          args.concat(inputs)
+          args
+        when "toktx"
+          args = [
+            "--t2",
+            "--encode", use_uastc ? "uastc" : "etc1s",
+            "--assign_oetf", is_data ? "linear" : "srgb",
+          ]
+          if use_uastc
+            args << "--uastc_quality" << uastc_level.to_s << "--zcmp" << "6"
+            args << "--uastc_rdo_l" << "1.0" if rdo && !is_data
+          else
+            args << "--qlevel" << etc1s_qlevel.to_s
+          end
+          args << "--levels" << inputs.size.to_s
+          args << out_ktx2
+          args.concat(inputs)
+          args
+        else
+          raise FormatError.new("Unsupported BasisU custom-mip backend '#{bin_name}'")
+        end
       end
 
       def self.build_backend_args(

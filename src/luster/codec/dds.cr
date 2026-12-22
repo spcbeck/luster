@@ -15,6 +15,7 @@ module Luster
       DDSD_PITCH       =     0x8_u32
       DDSD_PIXELFORMAT =  0x1000_u32
       DDSD_MIPMAPCOUNT = 0x20000_u32
+      DDSD_LINEARSIZE  = 0x80000_u32
 
       DDPF_ALPHAPIXELS =  0x1_u32
       DDPF_FOURCC      =  0x4_u32
@@ -218,8 +219,10 @@ module Luster
           raise FormatError.new("Unsupported DDS texture array (arraySize=#{info.array_size})")
         end
         dxgi = info.dxgi_format || raise FormatError.new("Unsupported compressed DDS format '#{info.format_name}' in pure Crystal")
-        pixel_format = GPUPixelFormat.from_dxgi_format?(dxgi) ||
-                       raise FormatError.new("Unsupported DDS DXGI format #{info.format_name} (#{dxgi})")
+        pixel_format = GPUPixelFormat.from_dxgi_format?(dxgi)
+        if pixel_format.nil? || pixel_format.block_compressed?
+          raise FormatError.new("Unsupported compressed DDS DXGI format #{info.format_name} (#{dxgi}) in pure Crystal")
+        end
 
         bpp = pixel_format.bytes_per_pixel
         cs = color_space || pixel_format.color_space
@@ -268,14 +271,14 @@ module Luster
         )
       end
 
-      def self.encode(image : Image, io : IO, pixel_format : GPUPixelFormat? = nil) : Nil
+      def self.encode(image : Image, io : IO, pixel_format : GPUPixelFormat? = nil, quality : Int32 = 90) : Nil
         fmt = pixel_format || GPUPixelFormat.for_color_space(image.color_space)
-        encode([[image]], io, fmt)
+        encode([[image]], io, fmt, quality: quality)
       end
 
-      def self.encode(cubemap : Cubemap, io : IO, pixel_format : GPUPixelFormat? = nil) : Nil
+      def self.encode(cubemap : Cubemap, io : IO, pixel_format : GPUPixelFormat? = nil, quality : Int32 = 90) : Nil
         fmt = pixel_format || GPUPixelFormat.for_color_space(cubemap.color_space)
-        encode([cubemap.faces], io, fmt)
+        encode([cubemap.faces], io, fmt, quality: quality)
       end
 
       # Encodes `[level][face]` mip levels into a DX10 DDS container (face-major, mip-major).
@@ -283,16 +286,27 @@ module Luster
         mip_levels : Array(Array(Image)),
         io : IO,
         pixel_format : GPUPixelFormat? = nil,
+        quality : Int32 = 90,
       ) : Nil
         base_w, base_h, level_count, face_count = Binary.validate_mip_chain(mip_levels, "DDS")
         base = mip_levels[0][0]
         fmt = pixel_format || GPUPixelFormat.for_color_space(base.color_space)
+        dxgi = fmt.dxgi_format
+
+        # Encode block payloads before writing headers so errors never leave partial DDS output.
+        block_levels = fmt.block_compressed? ? BlockEncoder.encode_blocks(mip_levels, fmt, quality: quality) : nil
 
         io.write(MAGIC)
 
         # DDS_HEADER (124 bytes)
-        flags = DDSD_CAPS | DDSD_HEIGHT | DDSD_WIDTH | DDSD_PITCH | DDSD_PIXELFORMAT | DDSD_MIPMAPCOUNT
-        pitch = (base_w * fmt.bytes_per_pixel).to_u32
+        flags = DDSD_CAPS | DDSD_HEIGHT | DDSD_WIDTH | DDSD_PIXELFORMAT | DDSD_MIPMAPCOUNT
+        pitch_or_linear_size = if fmt.block_compressed?
+                                 flags |= DDSD_LINEARSIZE
+                                 fmt.level_byte_size(base_w, base_h).to_u32
+                               else
+                                 flags |= DDSD_PITCH
+                                 (base_w * fmt.bytes_per_pixel).to_u32
+                               end
         caps = DDSCAPS_TEXTURE
         if level_count > 1 || face_count == 6
           caps |= DDSCAPS_COMPLEX
@@ -304,7 +318,7 @@ module Luster
         Binary.write_u32(io, flags)
         Binary.write_u32(io, base_h.to_u32)
         Binary.write_u32(io, base_w.to_u32)
-        Binary.write_u32(io, pitch)
+        Binary.write_u32(io, pitch_or_linear_size)
         Binary.write_u32(io, 1_u32) # dwDepth
         Binary.write_u32(io, level_count.to_u32)
         11.times { Binary.write_u32(io, 0_u32) }
@@ -320,7 +334,7 @@ module Luster
         3.times { Binary.write_u32(io, 0_u32) }
 
         # DDS_HEADER_DXT10 (20 bytes)
-        Binary.write_u32(io, fmt.dxgi_format)
+        Binary.write_u32(io, dxgi)
         Binary.write_u32(io, D3D10_RESOURCE_DIMENSION_TEXTURE2D)
         Binary.write_u32(io, face_count == 6 ? D3D10_RESOURCE_MISC_TEXTURECUBE : 0_u32)
         Binary.write_u32(io, 1_u32) # arraySize
@@ -329,7 +343,11 @@ module Luster
         # Write face-major, mip-major payload
         face_count.times do |face_idx|
           level_count.times do |lvl|
-            io.write(fmt.image_to_raw(mip_levels[lvl][face_idx]))
+            if blocks = block_levels
+              io.write(blocks[lvl][face_idx])
+            else
+              io.write(fmt.image_to_raw(mip_levels[lvl][face_idx]))
+            end
           end
         end
       end
