@@ -347,7 +347,7 @@ module Luster
         bilerp_slices(pix, (r0 + x0_w) * 4, (r0 + x1_w) * 4, (r1 + x0_w) * 4, (r1 + x1_w) * 4, tx, ty)
       end
 
-      private def self.sample_bilinear_clamped(img : Image, u : Float64, v : Float64) : {Float32, Float32, Float32, Float32}
+      def self.sample_bilinear_clamped(img : Image, u : Float64, v : Float64) : {Float32, Float32, Float32, Float32}
         w = img.width
         h = img.height
         pix = img.pixels

@@ -50,6 +50,8 @@ module Luster
             opt_parser.on("--height-filter NAME", "Height-to-normal gradient filter: sobel (default) or scharr") { |v| overrides.height_filter = Transforms::Normal::HeightFilter.parse(v) }
             opt_parser.on("--height-strength VAL", "Height-to-normal slope strength (default 1.0)") { |v| overrides.height_strength = v.to_f32 }
             opt_parser.on("--height-wrap", "Wrap coordinates seamlessly when deriving normals from heightmaps") { overrides.height_wrap = true }
+            opt_parser.on("--toksvig", "Bake Toksvig normal-variance roughness compensation into ORM textures") { overrides.toksvig = true }
+            opt_parser.on("--toksvig-strength VAL", "Toksvig variance strength multiplier (default 1.0)") { |v| overrides.toksvig_strength = v.to_f32 }
             opt_parser.on("--bleed", "Apply alpha-edge bleed to albedo textures") { overrides.bleed = true }
             opt_parser.on("--bleed-radius PX", "Alpha-edge bleed radius (default 8)") { |v| overrides.bleed_radius = v.to_i32 }
             opt_parser.on("--no-material", "Skip emitting Godot .tres material files") { overrides.emit_material = false }

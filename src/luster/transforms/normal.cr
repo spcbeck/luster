@@ -283,6 +283,91 @@ module Luster
         dst[idx + 3] = 1.0_f32
       end
 
+      # Folds downsampled normal-vector variance (`normal_length` in `(0, 1]`) into linear GGX roughness.
+      # When `normal_length == 1.0` (flat normal), returns `base_roughness` unchanged.
+      def self.toksvig_roughness(
+        base_roughness : Float32,
+        normal_length : Float32,
+        strength : Float32 = 1.0_f32,
+      ) : Float32
+        r = base_roughness.clamp(0.0_f32, 1.0_f32)
+        return r if strength <= 0.0_f32
+        len = normal_length.clamp(1e-4_f32, 1.0_f32)
+        variance = ((1.0_f32 - len) / len).clamp(0.0_f32, 1.0_f32) * strength
+        return r if variance <= 0.0_f32
+        alpha = r * r
+        alpha2_new = (alpha * alpha + variance).clamp(0.0_f32, 1.0_f32)
+        Math.sqrt(Math.sqrt(alpha2_new))
+      end
+
+      # Applies Toksvig normal-variance roughness compensation in-place from a higher-resolution
+      # `source_normal` onto `target` (e.g., an ORM texture's `G` channel or a grayscale roughness map).
+      # Leaves `target` untouched when `source_normal` already matches `target` dimensions.
+      def self.toksvig_apply!(
+        target : Image,
+        source_normal : Image,
+        channel : Pack::ChannelSelector = Pack::ChannelSelector::G,
+        strength : Float32 = 1.0_f32,
+        filter : Resize::Filter = Resize::Filter::Box,
+      ) : Image
+        if !strength.finite? || strength < 0.0_f32
+          raise ValidationError.new("toksvig_strength must be >= 0 (got #{strength})")
+        end
+        return target if strength == 0.0_f32
+        return target if source_normal.width == target.width && source_normal.height == target.height
+
+        # Downsample WITHOUT renormalization so average vector length captures sub-texel normal variance.
+        avg_normal = Resize.call(source_normal, width: target.width, height: target.height, filter: filter, normal_map: false)
+        fold_toksvig_normals!(target, avg_normal, channel: channel, strength: strength)
+      end
+
+      # Folds unnormalized linear normals from `avg_normal` (must match `target` dimensions) into `target`.
+      def self.fold_toksvig_normals!(
+        target : Image,
+        avg_normal : Image,
+        channel : Pack::ChannelSelector = Pack::ChannelSelector::G,
+        strength : Float32 = 1.0_f32,
+      ) : Image
+        unless target.width == avg_normal.width && target.height == avg_normal.height
+          raise DimensionMismatchError.new(
+            "Toksvig target #{target.width}x#{target.height} must match averaged normal #{avg_normal.width}x#{avg_normal.height}"
+          )
+        end
+        target.color_space = ColorSpace::Linear
+        total = target.width * target.height
+        dst = target.pixels.to_unsafe
+        nrm = avg_normal.pixels.to_unsafe
+        i = 0
+
+        while i < total
+          idx = i * 4
+          nx = nrm[idx] * 2.0_f32 - 1.0_f32
+          ny = nrm[idx + 1] * 2.0_f32 - 1.0_f32
+          nz = nrm[idx + 2] * 2.0_f32 - 1.0_f32
+          len = Math.sqrt(nx * nx + ny * ny + nz * nz)
+
+          case channel
+          in Pack::ChannelSelector::R
+            dst[idx] = toksvig_roughness(dst[idx], len, strength)
+          in Pack::ChannelSelector::G
+            dst[idx + 1] = toksvig_roughness(dst[idx + 1], len, strength)
+          in Pack::ChannelSelector::B
+            dst[idx + 2] = toksvig_roughness(dst[idx + 2], len, strength)
+          in Pack::ChannelSelector::A
+            dst[idx + 3] = toksvig_roughness(dst[idx + 3], len, strength)
+          in Pack::ChannelSelector::Luma
+            base = ColorSpace.luma(dst[idx], dst[idx + 1], dst[idx + 2])
+            updated = toksvig_roughness(base, len, strength)
+            dst[idx] = updated
+            dst[idx + 1] = updated
+            dst[idx + 2] = updated
+          end
+          i += 1
+        end
+
+        target
+      end
+
       private def self.sample_height(heights : Slice(Float32), w : Int32, h : Int32, x : Int32, y : Int32, wrap : Bool) : Float32
         sx = wrap ? (x % w) : x.clamp(0, w - 1)
         sy = wrap ? (y % h) : y.clamp(0, h - 1)

@@ -53,6 +53,7 @@ module Luster
           exposure : Float32? = nil
           tonemap = Transforms::Sky::ToneMap::None
           gen_mips = false
+          seam_aware = true
           pixel_format : GPUPixelFormat? = nil
           supercompression = Codec::KTX2::Supercompression::None
           ktx2_mode : Ktx2Mode? = nil
@@ -80,6 +81,7 @@ module Luster
             opt_parser.on("--exposure STOPS", "Adjust HDR exposure in EV stops (e.g. +1.5, -1.0)") { |v| exposure = v.to_f32 }
             opt_parser.on("--tonemap MODE", "Tone mapping: none (default), aces, reinhard") { |v| tonemap = Transforms::Sky::ToneMap.parse(v) }
             opt_parser.on("--mips", "Generate full mipmap chain (for .ktx2 / .dds cubemap output)") { gen_mips = true }
+            opt_parser.on("--no-seam-aware", "Disable cross-face seam-aware filtering when generating cubemap mips") { seam_aware = false }
             opt_parser.on("--pixel-format FMT", "GPU container pixel format: rgba8, rgba8_srgb, rgba16f, rgba32f") { |v| pixel_format = GPUPixelFormat.parse(v) }
             opt_parser.on("--supercompression MODE", "KTX2 supercompression: none (default), zlib, or zstd") { |v| supercompression = Codec::KTX2::Supercompression.parse(v) }
             opt_parser.on("--ktx2-mode MODE", "BasisU KTX2 encoding mode: auto, uastc, etc1s, xuastc[_WxH], uastc_hdr_4x4, or uastc_hdr_6x6i") { |v| ktx2_mode = Ktx2Mode.parse(v) }
@@ -160,7 +162,7 @@ module Luster
               out_fmt = resolved_format || Format.from_extension?(out_target)
               if out_fmt && out_fmt.gpu_container?
                 Formatters.warn_ignored_container_flags(stderr, out_fmt, nil, supercompression, ktx2_mode: ktx2_mode)
-                levels = gen_mips ? Transforms::Mips.generate_cubemap(cmap) : [cmap.faces]
+                levels = gen_mips ? Transforms::Mips.generate_cubemap(cmap, seam_aware: seam_aware) : [cmap.faces]
                 if out_fmt.ktx2? && (km = ktx2_mode)
                   unless km.hdr?
                     raise ValidationError.new("Cubemap BasisU KTX2 encoding requires an HDR mode (uastc_hdr_4x4 or uastc_hdr_6x6i), got '#{km.label}'")

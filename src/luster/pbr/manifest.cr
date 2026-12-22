@@ -103,6 +103,8 @@ module Luster
         getter height_filter : String?
         getter height_strength : Float32?
         getter? height_wrap : Bool?
+        getter? toksvig : Bool?
+        getter toksvig_strength : Float32?
 
         def resolved_height_to_normal : Bool?
           case h = height_to_normal
@@ -228,6 +230,11 @@ module Luster
           if hs = height_strength
             if !hs.finite? || hs < 0.0_f32
               raise ValidationError.new("#{context}: height_strength must be >= 0 (got #{hs})")
+            end
+          end
+          if tvs = toksvig_strength
+            if !tvs.finite? || tvs < 0.0_f32
+              raise ValidationError.new("#{context}: toksvig_strength must be >= 0 (got #{tvs})")
             end
           end
         end
@@ -377,6 +384,8 @@ module Luster
         property height_filter : String? = nil
         property height_strength : Float32? = nil
         property height_wrap : Bool? = nil
+        property toksvig : Bool? = nil
+        property toksvig_strength : Float32? = nil
 
         def apply!(src : OptionFields) : Nil
           @max_size = src.max_size unless src.max_size.nil?
@@ -410,6 +419,8 @@ module Luster
           @height_strength = hs unless hs.nil?
           hw = src.resolved_height_wrap
           @height_wrap = hw unless hw.nil?
+          @toksvig = src.toksvig? unless src.toksvig?.nil?
+          @toksvig_strength = src.toksvig_strength unless src.toksvig_strength.nil?
           sbe = src.resolved_skybox_enabled
           @skybox_enabled = sbe unless sbe.nil?
           sms = src.resolved_sky_max_size
@@ -509,6 +520,12 @@ module Luster
           end
           unless @height_wrap.nil?
             opts.height_wrap = @height_wrap == true
+          end
+          unless @toksvig.nil?
+            opts.toksvig = @toksvig == true
+          end
+          if tvs = @toksvig_strength
+            opts.toksvig_strength = tvs
           end
           {opts, explicit_fmt}
         end
@@ -724,7 +741,9 @@ module Luster
           height_to_normal: coalesce_bool(overrides.height_to_normal, merged.height_to_normal, default: true),
           height_filter: hf,
           height_strength: overrides.height_strength || merged.height_strength || 1.0_f32,
-          height_wrap: coalesce_bool(overrides.height_wrap, merged.height_wrap, default: false)
+          height_wrap: coalesce_bool(overrides.height_wrap, merged.height_wrap, default: false),
+          toksvig: coalesce_bool(overrides.toksvig, merged.toksvig, default: false),
+          toksvig_strength: overrides.toksvig_strength || merged.toksvig_strength || 1.0_f32
         )
         {opts, explicit_fmt}
       end
@@ -1116,7 +1135,9 @@ module Luster
           height_to_normal: coalesce_bool(overrides.height_to_normal, merged.height_to_normal, default: true),
           height_filter: height_filter,
           height_strength: overrides.height_strength || merged.height_strength || 1.0_f32,
-          height_wrap: coalesce_bool(overrides.height_wrap, merged.height_wrap, default: false)
+          height_wrap: coalesce_bool(overrides.height_wrap, merged.height_wrap, default: false),
+          toksvig: coalesce_bool(overrides.toksvig, merged.toksvig, default: false),
+          toksvig_strength: overrides.toksvig_strength || merged.toksvig_strength || 1.0_f32
         )
       end
 

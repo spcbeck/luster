@@ -85,6 +85,8 @@ module Luster
       property height_filter : Transforms::Normal::HeightFilter
       property height_strength : Float32
       property? height_wrap : Bool
+      property? toksvig : Bool
+      property toksvig_strength : Float32
 
       def initialize(
         @output_dir : String = ".",
@@ -125,6 +127,8 @@ module Luster
         @height_filter : Transforms::Normal::HeightFilter = Transforms::Normal::HeightFilter::Sobel,
         @height_strength : Float32 = 1.0_f32,
         @height_wrap : Bool = false,
+        @toksvig : Bool = false,
+        @toksvig_strength : Float32 = 1.0_f32,
       )
       end
 
@@ -176,6 +180,9 @@ module Luster
         if !@height_strength.finite? || @height_strength < 0.0_f32
           raise ValidationError.new("height_strength must be >= 0 (got #{@height_strength})")
         end
+        if !@toksvig_strength.finite? || @toksvig_strength < 0.0_f32
+          raise ValidationError.new("toksvig_strength must be >= 0 (got #{@toksvig_strength})")
+        end
       end
 
       def options_signature : String
@@ -209,6 +216,8 @@ module Luster
           io << "|h_filter=" << @height_filter.label
           io << "|h_strength=" << @height_strength
           io << "|h_wrap=" << @height_wrap
+          io << "|toksvig=" << @toksvig
+          io << "|toksvig_str=" << @toksvig_strength
           io << "|sky_max_size=" << (@sky_max_size || "")
           io << "|sky_exp=" << (@sky_exposure || "")
           io << "|sky_tm=" << @sky_tonemap
@@ -256,6 +265,8 @@ module Luster
       property height_filter : Transforms::Normal::HeightFilter?
       property height_strength : Float32?
       property height_wrap : Bool?
+      property toksvig : Bool?
+      property toksvig_strength : Float32?
 
       def initialize(
         @target : Target? = nil,
@@ -293,6 +304,8 @@ module Luster
         @height_filter : Transforms::Normal::HeightFilter? = nil,
         @height_strength : Float32? = nil,
         @height_wrap : Bool? = nil,
+        @toksvig : Bool? = nil,
+        @toksvig_strength : Float32? = nil,
       )
       end
 
@@ -315,6 +328,8 @@ module Luster
         hf = @height_filter
         hs = @height_strength
         hw = @height_wrap
+        tv = @toksvig
+        tvs = @toksvig_strength
         stm = @sky_tonemap
 
         CookOptions.new(
@@ -355,7 +370,9 @@ module Luster
           height_to_normal: h2n.nil? ? true : h2n,
           height_filter: hf.nil? ? Transforms::Normal::HeightFilter::Sobel : hf,
           height_strength: hs.nil? ? 1.0_f32 : hs,
-          height_wrap: hw.nil? ? false : hw
+          height_wrap: hw.nil? ? false : hw,
+          toksvig: tv.nil? ? false : tv,
+          toksvig_strength: tvs.nil? ? 1.0_f32 : tvs
         )
       end
     end
@@ -509,6 +526,42 @@ module Luster
                    else
                      File.join(options.output_dir, "#{set.name}_orm#{ext}")
                    end
+
+        if options.toksvig? && has_normal_input?(set, options)
+          if raw_normal = build_normal_unresized(set, options)
+            if options.mips? && options.format.gpu_container? && options.ktx2_mode.nil?
+              levels = Transforms::Mips.generate_toksvig(
+                orm_img,
+                raw_normal,
+                channel: Transforms::Pack::ChannelSelector::G,
+                strength: options.toksvig_strength,
+                filter: options.filter
+              ).map { |lvl| [lvl] }
+              effective_pf = resolve_gpu_pixel_format(orm_img, options.pixel_format)
+              Luster.write_gpu_container(
+                out_path,
+                levels,
+                format: options.format,
+                pixel_format: effective_pf,
+                supercompression: options.supercompression,
+                atomic: true
+              )
+              return out_path
+            end
+
+            Transforms::Normal.toksvig_apply!(
+              orm_img,
+              raw_normal,
+              channel: Transforms::Pack::ChannelSelector::G,
+              strength: options.toksvig_strength,
+              filter: Transforms::Resize::Filter::Box
+            )
+            if options.mips? && options.format.ktx2? && options.ktx2_mode
+              warnings << "Toksvig applied to base ORM for '#{set.name}'; BasisU generates its own mipmaps"
+            end
+          end
+        end
+
         write_cooked_texture(out_path, orm_img, options, is_data: true)
         out_path
       end
@@ -759,32 +812,50 @@ module Luster
           ((options.nil? || options.height_to_normal?) && !set[Slot::Height].nil?)
       end
 
-      def self.build_normal(set : Set, options : CookOptions) : Image?
-        normal_cap = options.effective_max_size(Slot::NormalGL)
+      def self.build_normal_unresized(set : Set, options : CookOptions) : Image?
         if gl_path = set[Slot::NormalGL]
           img = Luster.read(gl_path, color_space: ColorSpace::Linear)
           Transforms::Normal.flip_y!(img) if options.normal_convention.dx?
-          return Transforms::Resize.call(img, max_size: normal_cap, filter: options.filter, normal_map: true)
+          return img
         end
 
         if dx_path = set[Slot::NormalDX]
           img = Luster.read(dx_path, color_space: ColorSpace::Linear)
           Transforms::Normal.flip_y!(img) unless options.normal_convention.gl?
-          return Transforms::Resize.call(img, max_size: normal_cap, filter: options.filter, normal_map: true)
+          return img
         end
 
         if options.height_to_normal? && (height_path = set[Slot::Height])
           img = Luster.read(height_path, color_space: ColorSpace::Linear)
-          norm = Transforms::Normal.from_height(
+          return Transforms::Normal.from_height(
             img,
             strength: options.height_strength,
             filter: options.height_filter,
             wrap: options.height_wrap?
           )
-          return Transforms::Resize.call(norm, max_size: normal_cap, filter: options.filter, normal_map: true)
         end
 
         nil
+      end
+
+      def self.build_normal(set : Set, options : CookOptions) : Image?
+        normal_cap = options.effective_max_size(Slot::NormalGL)
+        if img = build_normal_unresized(set, options)
+          return Transforms::Resize.call(img, max_size: normal_cap, filter: options.filter, normal_map: true)
+        end
+        nil
+      end
+
+      private def self.resolve_gpu_pixel_format(image : Image, pixel_format : GPUPixelFormat?) : GPUPixelFormat?
+        if pf = pixel_format
+          if image.color_space.linear? && pf == GPUPixelFormat::RGBA8SRGB
+            GPUPixelFormat::RGBA8Unorm
+          elsif image.color_space.srgb? && pf == GPUPixelFormat::RGBA8Unorm
+            GPUPixelFormat::RGBA8SRGB
+          else
+            pf
+          end
+        end
       end
 
       def self.write_cooked_texture(
@@ -818,15 +889,7 @@ module Luster
                    else
                      [[image]]
                    end
-          effective_pf = if pf = options.pixel_format
-                           if image.color_space.linear? && pf == GPUPixelFormat::RGBA8SRGB
-                             GPUPixelFormat::RGBA8Unorm
-                           elsif image.color_space.srgb? && pf == GPUPixelFormat::RGBA8Unorm
-                             GPUPixelFormat::RGBA8SRGB
-                           else
-                             pf
-                           end
-                         end
+          effective_pf = resolve_gpu_pixel_format(image, options.pixel_format)
           Luster.write_gpu_container(
             path,
             levels,

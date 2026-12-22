@@ -15,6 +15,9 @@ module Luster
           strip = false
           slices_spec : String? = nil
           volume_depth : Int32? = nil
+          toksvig_normal_path : String? = nil
+          toksvig_channel_spec : String? = nil
+          toksvig_strength = 1.0_f32
           pixel_format : GPUPixelFormat? = nil
           supercompression = Codec::KTX2::Supercompression::None
           ktx2_mode : Ktx2Mode? = nil
@@ -39,6 +42,9 @@ module Luster
             opt_parser.on("--strip", "Pack all mip levels side-by-side into a single horizontal strip image") { strip = true }
             opt_parser.on("--slices COLSxROWS", "Treat input as a tiled 2D slice sheet and build a 3D KTX2 volume") { |v| slices_spec = v }
             opt_parser.on("--depth D", "Number of Z slices to extract from --slices sheet (default cols*rows)") { |v| volume_depth = v.to_i32 }
+            opt_parser.on("--toksvig-normal FILE", "Bake Toksvig specular-AA roughness variance from normal map FILE") { |v| toksvig_normal_path = v }
+            opt_parser.on("--toksvig-channel CH", "Target channel for Toksvig roughness: r, g, b, a, or luma (default g for ORM else luma)") { |v| toksvig_channel_spec = v }
+            opt_parser.on("--toksvig-strength VAL", "Toksvig variance strength multiplier (default 1.0)") { |v| toksvig_strength = v.to_f32 }
             opt_parser.on("--pixel-format FMT", "GPU container pixel format: rgba8, rgba8_srgb, rgba16f, rgba32f") { |v| pixel_format = GPUPixelFormat.parse(v) }
             opt_parser.on("--supercompression MODE", "KTX2 supercompression: none (default), zlib, or zstd") { |v| supercompression = Codec::KTX2::Supercompression.parse(v) }
             opt_parser.on("--ktx2-mode MODE", "BasisU KTX2 encoding mode: auto, uastc, etc1s, xuastc[_WxH], uastc_hdr_4x4, or uastc_hdr_6x6i") { |v| ktx2_mode = Ktx2Mode.parse(v) }
@@ -94,6 +100,7 @@ module Luster
               raise ValidationError.new("--slices cannot be combined with --ktx2-mode") if ktx2_mode
               raise ValidationError.new("--slices cannot be combined with --normal") if normal_mode
               raise ValidationError.new("--slices cannot be combined with --bleed") if bleed
+              raise ValidationError.new("--slices cannot be combined with --toksvig-normal") if toksvig_normal_path
               unless out_fmt && out_fmt.ktx2?
                 raise ValidationError.new("--slices requires KTX2 output (.ktx2 or --format ktx2)")
               end
@@ -140,14 +147,40 @@ module Luster
               return 0
             end
 
-            levels = Transforms::Mips.generate(
-              img,
-              max_levels: max_levels,
-              filter: filter,
-              normal_map: normal_mode,
-              bleed: bleed,
-              bleed_radius: bleed_radius
-            )
+            if toksvig_normal_path && normal_mode
+              raise ValidationError.new("--toksvig-normal cannot be combined with --normal")
+            end
+
+            levels = if tn_path = toksvig_normal_path
+                       toksvig_ch = if ch_str = toksvig_channel_spec
+                                      Transforms::Pack::ChannelSelector.parse?(ch_str) ||
+                                        raise ValidationError.new("Unsupported --toksvig-channel '#{ch_str}' (expected r, g, b, a, or luma)")
+                                    elsif detected_slot.orm?
+                                      Transforms::Pack::ChannelSelector::G
+                                    else
+                                      Transforms::Pack::ChannelSelector::Luma
+                                    end
+                       normal_img = Luster.read(tn_path, color_space: ColorSpace::Linear)
+                       Transforms::Mips.generate_toksvig(
+                         img,
+                         normal_img,
+                         channel: toksvig_ch,
+                         strength: toksvig_strength,
+                         max_levels: max_levels,
+                         filter: filter,
+                         bleed: bleed,
+                         bleed_radius: bleed_radius
+                       )
+                     else
+                       Transforms::Mips.generate(
+                         img,
+                         max_levels: max_levels,
+                         filter: filter,
+                         normal_map: normal_mode,
+                         bleed: bleed,
+                         bleed_radius: bleed_radius
+                       )
+                     end
 
             if strip
               fmt = out_fmt || Format::PNG
