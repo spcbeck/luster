@@ -554,7 +554,8 @@ module Luster
                   pixel_format: effective_pf,
                   supercompression: options.supercompression,
                   atomic: true,
-                  quality: options.quality
+                  quality: options.quality,
+                  target: options.target
                 )
                 return out_path
               elsif (km = options.ktx2_mode) && options.format.ktx2? && Codec::BasisU.supports_custom_mips?(km)
@@ -744,7 +745,8 @@ module Luster
                 pixel_format: pf,
                 supercompression: options.supercompression,
                 atomic: true,
-                quality: options.quality
+                quality: options.quality,
+                target: options.target
               )
             end
             return [out_path]
@@ -822,7 +824,8 @@ module Luster
             pixel_format: pf,
             supercompression: options.supercompression,
             atomic: true,
-            quality: options.quality
+            quality: options.quality,
+            target: options.target
           )
         else
           Luster.write(
@@ -845,26 +848,32 @@ module Luster
       end
 
       def self.build_normal_unresized(set : Set, options : CookOptions) : Image?
+        output_dx = options.target.try(&.ue5?) == true
+
         if gl_path = set[Slot::NormalGL]
           img = Luster.read(gl_path, color_space: ColorSpace::Linear)
-          Transforms::Normal.flip_y!(img) if options.normal_convention.dx?
+          input_is_dx = options.normal_convention.dx?
+          Transforms::Normal.flip_y!(img) if input_is_dx != output_dx
           return img
         end
 
         if dx_path = set[Slot::NormalDX]
           img = Luster.read(dx_path, color_space: ColorSpace::Linear)
-          Transforms::Normal.flip_y!(img) unless options.normal_convention.gl?
+          input_is_dx = !options.normal_convention.gl?
+          Transforms::Normal.flip_y!(img) if input_is_dx != output_dx
           return img
         end
 
         if options.height_to_normal? && (height_path = set[Slot::Height])
           img = Luster.read(height_path, color_space: ColorSpace::Linear)
-          return Transforms::Normal.from_height(
+          norm = Transforms::Normal.from_height(
             img,
             strength: options.height_strength,
             filter: options.height_filter,
             wrap: options.height_wrap?
           )
+          Transforms::Normal.flip_y!(norm) if output_dx
+          return norm
         end
 
         nil
@@ -924,7 +933,8 @@ module Luster
             pixel_format: effective_pf,
             supercompression: options.supercompression,
             atomic: atomic,
-            quality: options.quality
+            quality: options.quality,
+            target: options.target
           )
         else
           Luster.write(

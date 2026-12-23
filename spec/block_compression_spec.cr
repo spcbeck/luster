@@ -330,6 +330,186 @@ describe "Block-compressed BC7/ETC2 and BasisU custom mip encoding" do
         ).should eq(0), cook_err.to_s
         cook_err.to_s.should_not contain("Toksvig applied to base ORM")
         Luster.inspect_file(File.join(out_uastc_dir, "hull_orm.ktx2")).mip_levels.should eq(6)
+
+        # 6. Cook --target godot4 --format ktx2 --pixel-format bc7 emits BC7_UNORM_BLOCK (145) + DFD transferFunction=1
+        #    while still encoding sRGB pixel values for albedo.
+        if Process.find_executable("zstd")
+          godot_src_dir = File.join(dir, "godot_src")
+          Dir.mkdir_p(godot_src_dir)
+          mid_gray_linear = 0.214_f32
+          Luster.write(File.join(godot_src_dir, "hull_albedo.png"), Luster::Image.solid(16, 16, mid_gray_linear, mid_gray_linear, mid_gray_linear, 1.0_f32, Luster::ColorSpace::SRGB))
+          Luster.write(File.join(godot_src_dir, "hull_orm.png"), orm)
+          Luster.write(File.join(godot_src_dir, "hull_normal.png"), noisy)
+
+          out_godot_ktx2_dir = File.join(dir, "cook_godot_bc7_ktx2")
+          Luster::CLI.run(
+            ["cook", godot_src_dir, "-o", out_godot_ktx2_dir, "--target", "godot4", "--format", "ktx2", "--mips", "--pixel-format", "bc7", "--supercompression", "zstd", "--toksvig", "--no-material"],
+            stdout_io, stderr_io
+          ).should eq(0), stderr_io.to_s
+
+          albedo_ktx_path = File.join(out_godot_ktx2_dir, "hull_albedo.ktx2")
+          albedo_ktx = Luster.read_file_bytes(albedo_ktx_path)
+          albedo_hdr = Luster::Codec::KTX2.inspect(albedo_ktx)
+          albedo_hdr.vk_format.should eq(145_u32)
+          albedo_hdr.vk_format_name.should eq("BC7_UNORM_BLOCK")
+          albedo_hdr.supercompression_name.should eq("zstd")
+          dfd_off = IO::ByteFormat::LittleEndian.decode(UInt32, albedo_ktx[48, 4]).to_i32
+          albedo_ktx[dfd_off + 14].should eq(1_u8)
+
+          # Wrap the decompressed mip 0 BC7 block payload from the KTX2 into a minimal DX10 DDS
+          # so basisu -unpack (which only reads BasisU KTX2 or DDS) can decode the exact stored blocks.
+          lvl0_off = IO::ByteFormat::LittleEndian.decode(UInt64, albedo_ktx[80, 8]).to_i32
+          lvl0_len = IO::ByteFormat::LittleEndian.decode(UInt64, albedo_ktx[88, 8]).to_i32
+          lvl0_uncomp = IO::ByteFormat::LittleEndian.decode(UInt64, albedo_ktx[96, 8]).to_i32
+          zstd_out = IO::Memory.new
+          zstd_err = IO::Memory.new
+          z_st = Process.run("zstd", ["-d", "-q", "-c"], input: IO::Memory.new(albedo_ktx[lvl0_off, lvl0_len]), output: zstd_out, error: zstd_err)
+          z_st.success?.should be_true, zstd_err.to_s
+          raw_mip0 = zstd_out.to_slice
+          raw_mip0.size.should eq(lvl0_uncomp)
+
+          bc7_dds_io = IO::Memory.new
+          bc7_dds_io.write(Luster::Codec::DDS::MAGIC)
+          bc7_dds_io.write_bytes(124_u32, IO::ByteFormat::LittleEndian)
+          flags = Luster::Codec::DDS::DDSD_CAPS | Luster::Codec::DDS::DDSD_HEIGHT |
+                  Luster::Codec::DDS::DDSD_WIDTH | Luster::Codec::DDS::DDSD_PIXELFORMAT |
+                  Luster::Codec::DDS::DDSD_LINEARSIZE
+          bc7_dds_io.write_bytes(flags, IO::ByteFormat::LittleEndian)
+          bc7_dds_io.write_bytes(16_u32, IO::ByteFormat::LittleEndian)
+          bc7_dds_io.write_bytes(16_u32, IO::ByteFormat::LittleEndian)
+          bc7_dds_io.write_bytes(raw_mip0.size.to_u32, IO::ByteFormat::LittleEndian)
+          bc7_dds_io.write_bytes(0_u32, IO::ByteFormat::LittleEndian)
+          bc7_dds_io.write_bytes(1_u32, IO::ByteFormat::LittleEndian)
+          11.times { bc7_dds_io.write_bytes(0_u32, IO::ByteFormat::LittleEndian) }
+          bc7_dds_io.write_bytes(32_u32, IO::ByteFormat::LittleEndian)
+          bc7_dds_io.write_bytes(Luster::Codec::DDS::DDPF_FOURCC, IO::ByteFormat::LittleEndian)
+          bc7_dds_io.write("DX10".to_slice)
+          5.times { bc7_dds_io.write_bytes(0_u32, IO::ByteFormat::LittleEndian) }
+          bc7_dds_io.write_bytes(Luster::Codec::DDS::DDSCAPS_TEXTURE, IO::ByteFormat::LittleEndian)
+          4.times { bc7_dds_io.write_bytes(0_u32, IO::ByteFormat::LittleEndian) }
+          bc7_dds_io.write_bytes(Luster::GPUPixelFormat::BC7Unorm.dxgi_format, IO::ByteFormat::LittleEndian)
+          bc7_dds_io.write_bytes(Luster::Codec::DDS::D3D10_RESOURCE_DIMENSION_TEXTURE2D, IO::ByteFormat::LittleEndian)
+          bc7_dds_io.write_bytes(0_u32, IO::ByteFormat::LittleEndian)
+          bc7_dds_io.write_bytes(1_u32, IO::ByteFormat::LittleEndian)
+          bc7_dds_io.write_bytes(0_u32, IO::ByteFormat::LittleEndian)
+          bc7_dds_io.write(raw_mip0)
+
+          wrap_dds_path = File.join(dir, "godot_albedo_mip0.dds")
+          File.write(wrap_dds_path, bc7_dds_io.to_slice)
+
+          unpack_godot = File.join(dir, "unpack_godot_bc7")
+          Dir.mkdir_p(unpack_godot)
+          g_err = IO::Memory.new
+          status_g = Process.run(basisu_bin, ["-unpack", "-no_ktx", wrap_dds_path], chdir: unpack_godot, output: IO::Memory.new, error: g_err)
+          status_g.success?.should be_true, g_err.to_s
+          unpacked_mip0 = Dir.glob(File.join(unpack_godot, "*_BC7_RGBA_*.png")).first?
+          unpacked_mip0.should_not be_nil
+          decoded_albedo = Luster.read(unpacked_mip0.not_nil!, color_space: Luster::ColorSpace::Linear)
+          # Linear 0.214 encodes to ~0.50 sRGB (~128/255), proving is_srgb = true was used.
+          decoded_albedo.pixel(0, 0)[0].should be > 0.4_f32
+        end
+      end
+    end
+  end
+
+  it "emits BC7_UNORM_BLOCK (145) and transferFunction=1 for target godot4 while passing BC7SRGB to BlockEncoder" do
+    prev_hook = Luster::Codec::BlockEncoder.in_process_block_encoder
+    seen_formats = [] of Luster::GPUPixelFormat
+    begin
+      Luster::Codec::BlockEncoder.in_process_block_encoder = ->(mip_levels : Array(Array(Luster::Image)), fmt : Luster::GPUPixelFormat, _q : Int32) do
+        seen_formats << fmt
+        base_w = mip_levels[0][0].width
+        base_h = mip_levels[0][0].height
+        Array(Array(Bytes)).new(mip_levels.size) do |lvl|
+          mw = Math.max(1, base_w >> lvl)
+          mh = Math.max(1, base_h >> lvl)
+          sz = fmt.level_byte_size(mw, mh)
+          Array(Bytes).new(mip_levels[lvl].size) { Bytes.new(sz, 0x42_u8) }
+        end
+      end
+
+      img = Luster::Image.solid(16, 16, 0.214_f32, 0.214_f32, 0.214_f32, 1.0_f32, Luster::ColorSpace::SRGB)
+      mips = Luster::Transforms::Mips.generate(img)
+
+      godot_ktx = Luster.encode_gpu_container(mips, format: Luster::Format::KTX2, pixel_format: Luster::GPUPixelFormat::BC7SRGB, target: Luster::Target::Godot4)
+      seen_formats.last.should eq(Luster::GPUPixelFormat::BC7SRGB)
+      godot_hdr = Luster::Codec::KTX2.inspect(godot_ktx)
+      godot_hdr.vk_format.should eq(145_u32)
+      godot_hdr.vk_format_name.should eq("BC7_UNORM_BLOCK")
+      godot_dfd_off = IO::ByteFormat::LittleEndian.decode(UInt32, godot_ktx[48, 4]).to_i32
+      godot_ktx[godot_dfd_off + 14].should eq(1_u8)
+
+      default_ktx = Luster.encode_gpu_container(mips, format: Luster::Format::KTX2, pixel_format: Luster::GPUPixelFormat::BC7SRGB)
+      seen_formats.last.should eq(Luster::GPUPixelFormat::BC7SRGB)
+      default_hdr = Luster::Codec::KTX2.inspect(default_ktx)
+      default_hdr.vk_format.should eq(146_u32)
+      default_hdr.vk_format_name.should eq("BC7_SRGB_BLOCK")
+      default_dfd_off = IO::ByteFormat::LittleEndian.decode(UInt32, default_ktx[48, 4]).to_i32
+      default_ktx[default_dfd_off + 14].should eq(2_u8)
+    ensure
+      Luster::Codec::BlockEncoder.in_process_block_encoder = prev_hook
+    end
+  end
+
+  it "serializes concurrent zstd CLI fallback encoding and supports in-process zstd hooks without PATH" do
+    prev_comp = Luster::Codec::KTX2.in_process_zstd_compressor
+    prev_decomp = Luster::Codec::KTX2.in_process_zstd_decompressor
+    prev_path = ENV["PATH"]?
+    begin
+      if Process.find_executable("zstd")
+        Luster::Codec::KTX2.in_process_zstd_compressor = nil
+        Luster::Codec::KTX2.in_process_zstd_decompressor = nil
+
+        img = Luster::Image.solid(16, 16, 0.3_f32, 0.6_f32, 0.9_f32, 1.0_f32, Luster::ColorSpace::Linear)
+        mips = Luster::Transforms::Mips.generate(img)
+        encoded = Array(Bytes).new(4, Bytes.empty)
+        Luster::Parallel.each_index(4) do |idx|
+          encoded[idx] = Luster.encode_gpu_container(
+            mips,
+            format: Luster::Format::KTX2,
+            pixel_format: Luster::GPUPixelFormat::RGBA8Unorm,
+            supercompression: Luster::Codec::KTX2::Supercompression::Zstd
+          )
+        end
+        encoded.each do |bytes|
+          container = Luster.decode_container(bytes)
+          container.level_count.should eq(5)
+          container.supercompression.should eq(Luster::Codec::KTX2::Supercompression::Zstd)
+        end
+      end
+
+      # Verify in-process zstd hooks work with empty PATH (zero subprocess spawning).
+      comp_calls = 0
+      decomp_calls = 0
+      Luster::Codec::KTX2.in_process_zstd_compressor = ->(data : Bytes, _level : Int32) do
+        comp_calls += 1
+        data.dup
+      end
+      Luster::Codec::KTX2.in_process_zstd_decompressor = ->(data : Bytes, expected_size : Int32) do
+        decomp_calls += 1
+        data[0, expected_size].dup
+      end
+      ENV["PATH"] = ""
+
+      img = Luster::Image.solid(8, 8, 0.4_f32, 0.5_f32, 0.6_f32, 1.0_f32, Luster::ColorSpace::Linear)
+      mips = Luster::Transforms::Mips.generate(img)
+      bytes = Luster.encode_gpu_container(
+        mips,
+        format: Luster::Format::KTX2,
+        pixel_format: Luster::GPUPixelFormat::RGBA8Unorm,
+        supercompression: Luster::Codec::KTX2::Supercompression::Zstd
+      )
+      container = Luster.decode_container(bytes)
+      container.level_count.should eq(4)
+      comp_calls.should eq(4)
+      decomp_calls.should eq(4)
+    ensure
+      Luster::Codec::KTX2.in_process_zstd_compressor = prev_comp
+      Luster::Codec::KTX2.in_process_zstd_decompressor = prev_decomp
+      if prev_path
+        ENV["PATH"] = prev_path
+      else
+        ENV.delete("PATH")
       end
     end
   end

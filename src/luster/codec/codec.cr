@@ -592,10 +592,11 @@ module Luster
       pixel_format : GPUPixelFormat? = nil,
       supercompression : KTX2::Supercompression = KTX2::Supercompression::None,
       quality : Int32 = 90,
+      target : Target? = nil,
     ) : Nil
       case format
       in Format::KTX2
-        KTX2.encode(mip_levels, io, pixel_format: pixel_format, supercompression: supercompression, quality: quality)
+        KTX2.encode(mip_levels, io, pixel_format: pixel_format, supercompression: supercompression, quality: quality, target: target)
       in Format::DDS
         DDS.encode(mip_levels, io, pixel_format: pixel_format, quality: quality)
       in Format::PNG, Format::JPEG, Format::WebP, Format::TGA, Format::HDR
@@ -609,9 +610,10 @@ module Luster
       pixel_format : GPUPixelFormat? = nil,
       supercompression : KTX2::Supercompression = KTX2::Supercompression::None,
       quality : Int32 = 90,
+      target : Target? = nil,
     ) : Bytes
       io = IO::Memory.new
-      encode_gpu_container(mip_levels, io, format, pixel_format, supercompression, quality: quality)
+      encode_gpu_container(mip_levels, io, format, pixel_format, supercompression, quality: quality, target: target)
       io.to_slice
     end
 

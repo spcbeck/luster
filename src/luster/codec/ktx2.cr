@@ -14,6 +14,10 @@ module Luster
       DEFAULT_ZLIB_LEVEL = 4
       DEFAULT_ZSTD_LEVEL = 3
 
+      class_property in_process_zstd_compressor : Proc(Bytes, Int32, Bytes)? = nil
+      class_property in_process_zstd_decompressor : Proc(Bytes, Int32, Bytes)? = nil
+      @@zstd_cli_mutex = Sync::Mutex.new
+
       enum Supercompression : UInt32
         None         = 0
         BasisLZ      = 1
@@ -233,7 +237,7 @@ module Luster
         when .none?, .zlib?
           # Supported natively in pure Crystal
         when .zstd?
-          zstd_bin = find_zstd_executable(for_decode: true)
+          zstd_bin = in_process_zstd_decompressor.nil? ? find_zstd_executable(for_decode: true) : nil
         when .basis_lz?, .uastc_hdr6x6i?
           raise FormatError.new("KTX2 #{supercomp.label} supercompression requires external BasisU decoder")
         end
@@ -315,9 +319,10 @@ module Luster
         zlib_level : Int32 = DEFAULT_ZLIB_LEVEL,
         zstd_level : Int32 = DEFAULT_ZSTD_LEVEL,
         quality : Int32 = 90,
+        target : Target? = nil,
       ) : Nil
         fmt = pixel_format || GPUPixelFormat.for_color_space(image.color_space)
-        encode([[image]], io, fmt, supercompression, zlib_level, zstd_level, quality: quality)
+        encode([[image]], io, fmt, supercompression, zlib_level, zstd_level, quality: quality, target: target)
       end
 
       def self.encode(
@@ -328,9 +333,10 @@ module Luster
         zlib_level : Int32 = DEFAULT_ZLIB_LEVEL,
         zstd_level : Int32 = DEFAULT_ZSTD_LEVEL,
         quality : Int32 = 90,
+        target : Target? = nil,
       ) : Nil
         fmt = pixel_format || GPUPixelFormat.for_color_space(cubemap.color_space)
-        encode([cubemap.faces], io, fmt, supercompression, zlib_level, zstd_level, quality: quality)
+        encode([cubemap.faces], io, fmt, supercompression, zlib_level, zstd_level, quality: quality, target: target)
       end
 
       # Encodes a single 3D `Volume` into a spec-compliant Khronos KTX2 container (`pixelDepth >= 1`).
@@ -356,7 +362,7 @@ module Luster
         zstd_level : Int32 = DEFAULT_ZSTD_LEVEL,
       ) : Nil
         validate_encode_compression(supercompression, zlib_level, zstd_level)
-        zstd_bin = supercompression.zstd? ? find_zstd_executable : nil
+        zstd_bin = (supercompression.zstd? && in_process_zstd_compressor.nil?) ? find_zstd_executable : nil
 
         base_w, base_h, base_d, level_count = Binary.validate_volume_mip_chain(volumes, "KTX2")
         fmt = pixel_format || GPUPixelFormat.for_color_space(volumes[0].color_space)
@@ -391,9 +397,10 @@ module Luster
         zlib_level : Int32 = DEFAULT_ZLIB_LEVEL,
         zstd_level : Int32 = DEFAULT_ZSTD_LEVEL,
         quality : Int32 = 90,
+        target : Target? = nil,
       ) : Nil
         validate_encode_compression(supercompression, zlib_level, zstd_level)
-        zstd_bin = supercompression.zstd? ? find_zstd_executable : nil
+        zstd_bin = (supercompression.zstd? && in_process_zstd_compressor.nil?) ? find_zstd_executable : nil
 
         base_w, base_h, level_count, face_count = Binary.validate_mip_chain(mip_levels, "KTX2")
         base_img = mip_levels[0][0]
@@ -413,7 +420,8 @@ module Luster
           zlib_level: zlib_level,
           zstd_level: zstd_level,
           zstd_bin: zstd_bin,
-          quality: quality
+          quality: quality,
+          target: target
         )
       end
 
@@ -448,6 +456,7 @@ module Luster
         zstd_level : Int32,
         zstd_bin : String?,
         quality : Int32 = 90,
+        target : Target? = nil,
       ) : Nil
         # Encode block payloads before emitting headers so backend errors fail cleanly.
         raw_levels = if fmt.block_compressed?
@@ -469,7 +478,11 @@ module Luster
                        end
                      end
 
-        dfd = build_dfd(fmt)
+        # Godot 4's KTX2 loader rejects VK_FORMAT_BC7_SRGB_BLOCK; keep sRGB block encoding
+        # while tagging the container header/DFD as BC7_UNORM with linear transfer function.
+        header_fmt = (target.try(&.godot4?) && fmt == GPUPixelFormat::BC7SRGB) ? GPUPixelFormat::BC7Unorm : fmt
+
+        dfd = build_dfd(header_fmt)
         kvd = build_kvd({
           "KTXorientation" => orientation,
           "KTXwriter"      => "luster #{Luster::VERSION}",
@@ -479,10 +492,10 @@ module Luster
         dfd_offset = 80 + level_index_bytes
         kvd_offset = dfd_offset + dfd.size
         # KTX2 spec: uncompressed level data must be aligned to lcm(texelBlockSize, 4) (or 1 when supercompressed).
-        align = if fmt.block_compressed?
-                  supercompression.none? ? Math.max(4, fmt.bytes_per_block) : 1
+        align = if header_fmt.block_compressed?
+                  supercompression.none? ? Math.max(4, header_fmt.bytes_per_block) : 1
                 else
-                  Math.max(4, fmt.bytes_per_pixel)
+                  Math.max(4, header_fmt.bytes_per_pixel)
                 end
         data_start = align_up(kvd_offset + kvd.size, align)
 
@@ -504,8 +517,8 @@ module Luster
 
         # Write 80-byte header
         io.write(MAGIC)
-        Binary.write_u32(io, fmt.vk_format)
-        Binary.write_u32(io, fmt.type_size.to_u32)
+        Binary.write_u32(io, header_fmt.vk_format)
+        Binary.write_u32(io, header_fmt.type_size.to_u32)
         Binary.write_u32(io, base_w.to_u32)
         Binary.write_u32(io, base_h.to_u32)
         Binary.write_u32(io, pixel_depth.to_u32) # pixelDepth (0 for 2D/cubemap, >= 1 for 3D)
@@ -698,9 +711,16 @@ module Luster
             stored[lvl] = compress_zlib(raw_levels[lvl], level: zlib_level)
           end
         elsif supercompression.zstd?
-          bin = zstd_bin || find_zstd_executable
-          Parallel.each_index(raw_levels.size) do |lvl|
-            stored[lvl] = compress_zstd(raw_levels[lvl], level: zstd_level, zstd_bin: bin)
+          if hook = in_process_zstd_compressor
+            Parallel.each_index(raw_levels.size) do |lvl|
+              stored[lvl] = hook.call(raw_levels[lvl], zstd_level)
+            end
+          else
+            # Serialize zstd CLI invocations to avoid multi-threaded fork deadlocks.
+            bin = zstd_bin || find_zstd_executable
+            raw_levels.size.times do |lvl|
+              stored[lvl] = compress_zstd(raw_levels[lvl], level: zstd_level, zstd_bin: bin)
+            end
           end
         end
         stored
@@ -753,62 +773,67 @@ module Luster
       end
 
       private def self.run_zstd_pipe(zstd_bin : String, args : Array(String), input_bytes : Bytes, & : IO -> Nil) : {Process::Status, String}
-        proc = Process.new(zstd_bin, args, input: Process::Redirect::Pipe, output: Process::Redirect::Pipe, error: Process::Redirect::Pipe)
-        writer_done = Channel(Nil).new(1)
-        err_ch = Channel(String).new(1)
+        @@zstd_cli_mutex.synchronize do
+          proc = Process.new(zstd_bin, args, input: Process::Redirect::Pipe, output: Process::Redirect::Pipe, error: Process::Redirect::Pipe)
+          writer_done = Channel(Nil).new(1)
+          err_ch = Channel(String).new(1)
 
-        spawn do
-          proc.input.write(input_bytes)
-        rescue IO::Error
-        ensure
-          begin
-            proc.input.close
+          spawn do
+            proc.input.write(input_bytes)
           rescue IO::Error
+          ensure
+            begin
+              proc.input.close
+            rescue IO::Error
+            end
+            writer_done.send(nil)
           end
-          writer_done.send(nil)
-        end
 
-        spawn do
-          err_ch.send(proc.error.gets_to_end)
-        rescue IO::Error
-          err_ch.send("")
-        ensure
-          begin
-            proc.error.close
+          spawn do
+            err_ch.send(proc.error.gets_to_end)
           rescue IO::Error
+            err_ch.send("")
+          ensure
+            begin
+              proc.error.close
+            rescue IO::Error
+            end
           end
-        end
 
-        begin
-          yield proc.output
-        rescue ex
           begin
-            proc.terminate
-          rescue
+            yield proc.output
+          rescue ex
+            begin
+              proc.terminate
+            rescue
+            end
+            begin
+              proc.output.close
+            rescue IO::Error
+            end
+            writer_done.receive
+            err_ch.receive
+            begin
+              proc.wait
+            rescue
+            end
+            raise ex
           end
+
           begin
             proc.output.close
           rescue IO::Error
           end
           writer_done.receive
-          err_ch.receive
-          begin
-            proc.wait
-          rescue
-          end
-          raise ex
+          err_msg = err_ch.receive
+          {proc.wait, err_msg}
         end
-
-        begin
-          proc.output.close
-        rescue IO::Error
-        end
-        writer_done.receive
-        err_msg = err_ch.receive
-        {proc.wait, err_msg}
       end
 
       private def self.compress_zstd(data : Bytes, level : Int32 = DEFAULT_ZSTD_LEVEL, zstd_bin : String? = nil) : Bytes
+        if hook = in_process_zstd_compressor
+          return hook.call(data, level)
+        end
         bin = zstd_bin || find_zstd_executable
         out_io = IO::Memory.new
         status, err_msg = run_zstd_pipe(bin, ["-q", "-c", "-#{level}", "--stream-size=#{data.size}"], data) do |stdout_io|
@@ -823,6 +848,13 @@ module Luster
       end
 
       private def self.decompress_zstd(compressed : Bytes, expected_size : Int32, zstd_bin : String? = nil) : Bytes
+        if hook = in_process_zstd_decompressor
+          result = hook.call(compressed, expected_size)
+          unless result.size == expected_size
+            raise FormatError.new("KTX2 zstd decompression yielded #{result.size} bytes (expected #{expected_size})")
+          end
+          return result
+        end
         bin = zstd_bin || find_zstd_executable(for_decode: true)
         result = Bytes.empty
         status, err_msg = run_zstd_pipe(bin, ["-d", "-q", "-c"], compressed) do |stdout_io|

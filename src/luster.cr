@@ -167,8 +167,9 @@ module Luster
     pixel_format : GPUPixelFormat? = nil,
     supercompression : Codec::KTX2::Supercompression = Codec::KTX2::Supercompression::None,
     quality : Int32 = 90,
+    target : Target? = nil,
   ) : Nil
-    Codec.encode_gpu_container(mip_levels, io, format, pixel_format, supercompression, quality: quality)
+    Codec.encode_gpu_container(mip_levels, io, format, pixel_format, supercompression, quality: quality, target: target)
   end
 
   # Encodes a 2D mipmap chain into an `IO` stream as KTX2 or DDS.
@@ -179,8 +180,9 @@ module Luster
     pixel_format : GPUPixelFormat? = nil,
     supercompression : Codec::KTX2::Supercompression = Codec::KTX2::Supercompression::None,
     quality : Int32 = 90,
+    target : Target? = nil,
   ) : Nil
-    Codec.encode_gpu_container(mips.map { |lvl| [lvl] }, io, format, pixel_format, supercompression, quality: quality)
+    Codec.encode_gpu_container(mips.map { |lvl| [lvl] }, io, format, pixel_format, supercompression, quality: quality, target: target)
   end
 
   # Encodes a 6-face `Cubemap` into an `IO` stream as KTX2 or DDS.
@@ -191,8 +193,9 @@ module Luster
     pixel_format : GPUPixelFormat? = nil,
     supercompression : Codec::KTX2::Supercompression = Codec::KTX2::Supercompression::None,
     quality : Int32 = 90,
+    target : Target? = nil,
   ) : Nil
-    Codec.encode_gpu_container([cubemap.faces], io, format, pixel_format, supercompression, quality: quality)
+    Codec.encode_gpu_container([cubemap.faces], io, format, pixel_format, supercompression, quality: quality, target: target)
   end
 
   # Encodes a `[level][face]` mip/cubemap container into raw `Bytes` as KTX2 or DDS.
@@ -202,8 +205,9 @@ module Luster
     pixel_format : GPUPixelFormat? = nil,
     supercompression : Codec::KTX2::Supercompression = Codec::KTX2::Supercompression::None,
     quality : Int32 = 90,
+    target : Target? = nil,
   ) : Bytes
-    Codec.encode_gpu_container(mip_levels, format, pixel_format, supercompression, quality: quality)
+    Codec.encode_gpu_container(mip_levels, format, pixel_format, supercompression, quality: quality, target: target)
   end
 
   # Encodes a 2D mipmap chain into raw `Bytes` as KTX2 or DDS.
@@ -213,8 +217,9 @@ module Luster
     pixel_format : GPUPixelFormat? = nil,
     supercompression : Codec::KTX2::Supercompression = Codec::KTX2::Supercompression::None,
     quality : Int32 = 90,
+    target : Target? = nil,
   ) : Bytes
-    Codec.encode_gpu_container(mips.map { |lvl| [lvl] }, format, pixel_format, supercompression, quality: quality)
+    Codec.encode_gpu_container(mips.map { |lvl| [lvl] }, format, pixel_format, supercompression, quality: quality, target: target)
   end
 
   # Encodes a 6-face `Cubemap` into raw `Bytes` as KTX2 or DDS.
@@ -224,8 +229,9 @@ module Luster
     pixel_format : GPUPixelFormat? = nil,
     supercompression : Codec::KTX2::Supercompression = Codec::KTX2::Supercompression::None,
     quality : Int32 = 90,
+    target : Target? = nil,
   ) : Bytes
-    Codec.encode_gpu_container([cubemap.faces], format, pixel_format, supercompression, quality: quality)
+    Codec.encode_gpu_container([cubemap.faces], format, pixel_format, supercompression, quality: quality, target: target)
   end
 
   # Encodes a 3D `Volume` into an `IO` stream as KTX2.
@@ -279,16 +285,17 @@ module Luster
     supercompression : Codec::KTX2::Supercompression = Codec::KTX2::Supercompression::None,
     atomic : Bool = false,
     quality : Int32 = 90,
+    target : Target? = nil,
   ) : Nil
     raise ValidationError.new("Format '#{format.label}' is not a GPU container format (expected ktx2 or dds)") unless format.gpu_container?
     if atomic
       atomic_write(path) do |file|
-        Codec.encode_gpu_container(mip_levels, file, format: format, pixel_format: pixel_format, supercompression: supercompression, quality: quality)
+        Codec.encode_gpu_container(mip_levels, file, format: format, pixel_format: pixel_format, supercompression: supercompression, quality: quality, target: target)
       end
     else
       Luster.mkdir_p(File.dirname(path))
       File.open(path, "wb") do |file|
-        Codec.encode_gpu_container(mip_levels, file, format: format, pixel_format: pixel_format, supercompression: supercompression, quality: quality)
+        Codec.encode_gpu_container(mip_levels, file, format: format, pixel_format: pixel_format, supercompression: supercompression, quality: quality, target: target)
       end
     end
   rescue ex : File::Error
@@ -304,8 +311,9 @@ module Luster
     supercompression : Codec::KTX2::Supercompression = Codec::KTX2::Supercompression::None,
     atomic : Bool = false,
     quality : Int32 = 90,
+    target : Target? = nil,
   ) : Nil
-    write_gpu_container(path, mips.map { |lvl| [lvl] }, format, pixel_format, supercompression, atomic: atomic, quality: quality)
+    write_gpu_container(path, mips.map { |lvl| [lvl] }, format, pixel_format, supercompression, atomic: atomic, quality: quality, target: target)
   end
 
   # Encodes and writes a 6-face `Cubemap` to disk as KTX2 or DDS.
@@ -317,8 +325,9 @@ module Luster
     supercompression : Codec::KTX2::Supercompression = Codec::KTX2::Supercompression::None,
     atomic : Bool = false,
     quality : Int32 = 90,
+    target : Target? = nil,
   ) : Nil
-    write_gpu_container(path, [cubemap.faces], format, pixel_format, supercompression, atomic: atomic, quality: quality)
+    write_gpu_container(path, [cubemap.faces], format, pixel_format, supercompression, atomic: atomic, quality: quality, target: target)
   end
 
   # Encodes and writes a 3D mipmap chain of `Volume` levels to disk as KTX2.
